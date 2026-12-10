@@ -113,3 +113,7 @@ install.ps1     Windows wrapper for tools/install.mjs
 tools/          installer, hook, linter, capture and reply checks
 tests/          node:test suite and capture scenarios
 ```
+
+## License
+
+[MIT](LICENSE)

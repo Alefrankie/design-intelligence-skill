@@ -11,6 +11,18 @@ DIS keeps every UI change an agent makes consistent with two things at once: the
 - **Per-app direction.** Each app keeps a `.design-intelligence/` folder with `direction.md` (the accepted art direction and the preferences you confirmed in conversation) and `components.md` (the shared components to reuse). Agents follow it instead of asking again.
 - **Mechanical enforcement.** A Claude Code / Codex hook lints every UI edit against a baseline, reports only the findings the edit introduced, and, at the end of the turn, validates that the reply ends with a complete `DIS checklist` backed by real evidence (`file:line` references that exist, runtime captures from this session, sibling files accounted for).
 
+The [rules](rules.md) cover design judgment, process, system consistency and tokens, copy, accessibility (contrast, keyboard, names, target size, text scaling), platform conventions and locale formats, layout, navigation, loading, empty and error states, motion, overlays and menus, lists and trees, forms, and how to verify each of them in the running app.
+
+## Platform support
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Install, rules, hook, lint | ✓ | ✓ | ✓ |
+| Runtime capture: `shot` (window screenshot) | ✓ | ✓ needs the Screen Recording permission | – |
+| Runtime capture: `frames` (motion, focus, stability) | ✓ | – | – |
+
+Where a capture is not available, the rules that need it are reported as unverified instead of being claimed.
+
 ## Requirements
 
 - [Node.js](https://nodejs.org) 26 or later, on `PATH`. No npm packages are needed.
@@ -79,6 +91,8 @@ If a tool gives each agent account its own config folder, list those folders in 
 | `conflict … is another installation` | Another copy of DIS is linked there. Remove that copy (or run its own `--uninstall`) and install again. |
 | `… is not valid JSON` | That `settings.json` or `hooks.json` has a syntax error. Fix it, then run the installer again. |
 | The agent ignores DIS | Restart the agent; in Codex, trust the hooks in `/hooks`. Then check `./install.sh --check`. |
+| Hooks fail with `node: command not found` | The agent cannot see your Node.js, which is common on macOS when Node comes from nvm and the agent is a desktop app. Start the agent from a terminal, or install Node.js system-wide (the nodejs.org installer or `brew install node`). |
+| macOS capture returns a blank image or `screencapture failed` | Give the app that runs the agent (Terminal, iTerm, VS Code…) the Screen Recording permission in System Settings › Privacy & Security, then restart that app. |
 
 ## Using it in an app
 
@@ -110,7 +124,7 @@ Runtime evidence: screenshot of the composer at 900x600 after sending; or "none 
 | [`tools/install.mjs`](tools/install.mjs) | The installer behind `install.sh` and `install.ps1`: `--check`, `--uninstall`. |
 | [`tools/dis-hook.mjs`](tools/dis-hook.mjs) | Claude Code / Codex hook: baseline lint before a UI edit, new findings after it, reply validation at the end of the turn. Blocks up to 3 times per batch of edits, then tells the user the reply is unverified. |
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, CSS, React, Rust/GPUI, SwiftUI, Compose and Flutter. |
-| [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. Windows only for now. |
+| [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. See [Platform support](#platform-support). |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final `DIS checklist` is complete and that its evidence exists. Used by the hook. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
 
@@ -152,7 +166,7 @@ procedure.md    injected by the hook at the first UI edit of a session
 global.md       the always-loaded trigger written into agent instructions
 install.sh      installer for macOS / Linux (wraps tools/install.mjs)
 install.ps1     installer for Windows (wraps tools/install.mjs)
-tools/          installer, hook, linter, capture and reply checks
+tools/          installer, hook, linter, capture (capture-win.ps1, capture-mac.js) and reply checks
 tests/          node:test suite and capture scenarios
 ```
 

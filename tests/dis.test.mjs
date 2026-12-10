@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { checkReply, findSiblings, ruleNames } from '../tools/dis-reply.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -223,6 +224,61 @@ test('capture analysis turns frames into verdicts', async () => {
   assert.match(analyse({ ...base, frame_stats: frames([[120, 0]]) }, { key: '{TAB}' }).focus, /^no visible focus/);
   assert.match(analyse({ ...base, trigger_ms: undefined, frame_stats: frames([[50, 0.01]]) }).stability, /^changed/);
   assert.match(analyse({ ...base, blank: true, frame_stats: [] }).render, /blank/);
+});
+
+/** A PNG whose rows use filters 0-4 in turn, so the decoder meets every filter. */
+function encodePng(width, height, channels, pixel) {
+  const stride = width * channels;
+  const rows = [];
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) pixel(x, y).forEach((v, c) => { raw[y * stride + x * channels + c] = v; });
+  for (let y = 0; y < height; y++) {
+    const filter = y % 5;
+    const line = Buffer.alloc(stride + 1);
+    line[0] = filter;
+    for (let x = 0; x < stride; x++) {
+      const v = raw[y * stride + x];
+      const a = x >= channels ? raw[y * stride + x - channels] : 0;
+      const b = y ? raw[(y - 1) * stride + x] : 0;
+      const c = y && x >= channels ? raw[(y - 1) * stride + x - channels] : 0;
+      const e = a + b - c, pa = Math.abs(e - a), pb = Math.abs(e - b), pc = Math.abs(e - c);
+      const pred = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      line[x + 1] = (v - pred) & 0xff;
+    }
+    rows.push(line);
+  }
+  const chunk = (kind, body) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(body.length);
+    return Buffer.concat([len, Buffer.from(kind, 'latin1'), body, Buffer.alloc(4)]); // the decoder does not check CRCs
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = { 3: 2, 4: 6 }[channels];
+  return { raw, png: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]) };
+}
+
+test('capture: PNG decoding and blank detection work on every platform', async () => {
+  const { decodePng, isBlank } = await import('../tools/dis-capture.mjs');
+  for (const channels of [3, 4]) {
+    const { raw, png } = encodePng(37, 23, channels, (x, y) => [(x * 7 + y * 3) & 255, (x * y) & 255, (255 - x * 5) & 255, 255].slice(0, channels));
+    const img = decodePng(png);
+    assert.deepEqual([img.width, img.height, img.channels], [37, 23, channels]);
+    assert.ok(img.data.equals(raw), `RGB${channels === 4 ? 'A' : ''} pixels round-trip through all five filters`);
+    assert.equal(isBlank(img), false);
+  }
+  assert.equal(isBlank(decodePng(encodePng(40, 30, 4, () => [245, 245, 245, 255]).png)), true, 'one flat colour shows no UI');
+  assert.equal(isBlank(decodePng(encodePng(40, 30, 4, (x, y) => (x > 10 && x < 20 && y > 5 && y < 15 ? [20, 20, 20, 255] : [245, 245, 245, 255])).png)), false);
+  assert.throws(() => decodePng(Buffer.from('not an image at all')), /not a PNG/);
+});
+
+test('capture: asks which window instead of guessing', () => {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-capture.mjs'), 'shot'], { encoding: 'utf8' });
+  if (!['win32', 'darwin'].includes(process.platform)) return assert.match(r.stdout, /not implemented/);
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /--pid <pid> or --window/);
 });
 
 test('dis-lint applies the same checks to every UI technology', async () => {

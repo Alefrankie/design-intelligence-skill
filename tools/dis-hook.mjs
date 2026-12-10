@@ -225,7 +225,11 @@ if (event === 'Stop' || event === 'SubagentStop') {
   state.blocks++;
   state.total++;
   saveState(state);
-  const captureCmd = `Rules tagged (runtime) or (motion) in rules.md need \`node "${norm(SKILL)}/tools/dis-capture.mjs" frames --pid <pid of the app you launched> [--key "{TAB}" | --click x,y]\` (or \`shot\`) run after the edit, with its manifest cited; without it they are unverified. `;
+  const capture = `node "${norm(SKILL)}/tools/dis-capture.mjs"`;
+  const captureCmd = {
+    win32: `Rules tagged (runtime) or (motion) in rules.md need \`${capture} frames --pid <pid of the app you launched> [--key "{TAB}" | --click x,y]\` (or \`shot\`) run after the edit, with its manifest cited; without it they are unverified. `,
+    darwin: `Rules tagged (runtime) in rules.md need \`${capture} shot --pid <pid of the app you launched>\` run after the edit, with its manifest cited; (motion) rules cannot be captured on macOS and stay unverified. `,
+  }[process.platform] ?? 'Runtime capture is not available on this platform: report rules tagged (runtime) or (motion) as unverified. ';
   const lintCmd = apps.length ? `Run \`node "${norm(SKILL)}/tools/dis-lint.mjs" --app <app> --all\` for ${apps.map(norm).join(', ')}. ` : '';
   const sib = siblings.length ? `\nSiblings that share components or helpers with this edit (check each, then list it under "Siblings checked:" with what you found): ${siblings.map((s) => norm(path.relative(apps[0] ?? cwd, s))).join(', ')}.` : '';
   out({

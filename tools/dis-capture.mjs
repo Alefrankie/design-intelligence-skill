@@ -16,12 +16,15 @@
 // or the temp folder outside an app) and prints a summary. Cite the manifest in "Runtime evidence:"; the DIS hook
 // checks that it exists, belongs to this session and supports the rules marked as satisfied.
 // Triggers move focus to the window: use a test instance, never the user's working window, for --key and --click.
-// Windows only for now: other platforms report that runtime capture is unavailable.
+// Windows: shot and frames (capture-win.ps1). macOS: shot only (capture-mac.js + screencapture; the app running the
+// agent needs the Screen Recording permission), because its capture is too slow to judge motion. Other platforms
+// report that runtime capture is unavailable, and the rules it would prove stay unverified.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { findApp } from './dis-lint.mjs';
 
 const HERE = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
@@ -52,6 +55,115 @@ export function analyse(m, { key = '', click = '' } = {}) {
   return verdicts;
 }
 
+/** Decodes an 8-bit, non-interlaced PNG (greyscale, RGB or RGBA): { width, height, channels, data }. */
+export function decodePng(buf) {
+  if (buf.readUInt32BE(0) !== 0x89504e47) throw new Error('not a PNG');
+  let pos = 8;
+  let width = 0, height = 0, depth = 0, type = 0, interlace = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const kind = buf.toString('latin1', pos + 4, pos + 8);
+    const body = buf.subarray(pos + 8, pos + 8 + len);
+    if (kind === 'IHDR') [width, height, depth, type, interlace] = [body.readUInt32BE(0), body.readUInt32BE(4), body[8], body[9], body[12]];
+    else if (kind === 'IDAT') idat.push(body);
+    else if (kind === 'IEND') break;
+    pos += 12 + len;
+  }
+  const channels = { 0: 1, 2: 3, 4: 2, 6: 4 }[type];
+  if (depth !== 8 || !channels || interlace) throw new Error(`unsupported PNG (bit depth ${depth}, colour type ${type}, interlace ${interlace})`);
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const data = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const out = data.subarray(y * stride, (y + 1) * stride);
+    const up = y ? data.subarray((y - 1) * stride, y * stride) : null;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? out[x - channels] : 0;
+      const b = up ? up[x] : 0;
+      const c = up && x >= channels ? up[x - channels] : 0;
+      let p = line[x];
+      if (filter === 1) p += a;
+      else if (filter === 2) p += b;
+      else if (filter === 3) p += (a + b) >> 1;
+      else if (filter === 4) {
+        const e = a + b - c, pa = Math.abs(e - a), pb = Math.abs(e - b), pc = Math.abs(e - c);
+        p += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      out[x] = p & 0xff;
+    }
+  }
+  return { width, height, channels, data };
+}
+
+/** True when the image is one flat colour (or fully transparent): a capture that shows no UI. */
+export function isBlank({ width, height, channels, data }) {
+  const at = (i) => (channels >= 3 ? [data[i], data[i + 1], data[i + 2]] : [data[i], data[i], data[i]]);
+  const alpha = (i) => (channels === 4 ? data[i + 3] : channels === 2 ? data[i + 1] : 255);
+  const first = at(0);
+  let total = 0, differ = 0;
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      const i = (y * width + x) * channels;
+      const p = at(i);
+      total++;
+      if (alpha(i) > 0 && Math.abs(p[0] - first[0]) + Math.abs(p[1] - first[1]) + Math.abs(p[2] - first[2]) > 24) differ++;
+    }
+  }
+  return !total || differ / total < 0.001;
+}
+
+/** macOS: finds the window with capture-mac.js and captures it with screencapture (shot only). */
+function captureMac({ mode, pid, match, out }) {
+  if (mode !== 'shot') {
+    return { error: 'frames needs Windows: macOS cannot capture frames fast enough to judge motion. Use shot for appearance and report (motion) rules as unverified' };
+  }
+  const found = spawnSync('osascript', ['-l', 'JavaScript', path.join(HERE, 'capture-mac.js'), String(pid || 0), match], { encoding: 'utf8', timeout: 20000 });
+  let w;
+  try {
+    w = JSON.parse(found.stdout.trim());
+  } catch {
+    return { error: (found.stderr || 'window lookup failed').trim().slice(0, 500) };
+  }
+  if (w.error) return w;
+  fs.mkdirSync(out, { recursive: true });
+  const captured = new Date();
+  const file = path.join(out, `shot-${captured.toISOString().replace(/[:.]/g, '-')}.png`);
+  const shot = spawnSync('screencapture', ['-x', '-o', `-l${w.id}`, file], { encoding: 'utf8', timeout: 20000 });
+  if (shot.status !== 0 || !fs.existsSync(file)) {
+    return { error: `screencapture failed${shot.stderr ? `: ${shot.stderr.trim()}` : ''}. Grant Screen Recording to the app running the agent (System Settings > Privacy & Security) and run again` };
+  }
+  let blank = false;
+  try {
+    blank = isBlank(decodePng(fs.readFileSync(file)));
+  } catch {
+    // An image this decoder does not read is still evidence; it just is not checked for blankness.
+  }
+  return {
+    tool: 'dis-capture', platform: 'macos', mode,
+    window: { pid: w.pid, process: w.process, title: w.title, rect: w.rect },
+    captured_at: captured.toISOString(), blank, files: [file],
+  };
+}
+
+/** Windows: capture-win.ps1 finds, triggers and captures the window. */
+function captureWin({ mode, pid, match, out, key, click }) {
+  const ps = [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(HERE, 'capture-win.ps1'),
+    '-ProcessId', String(pid || 0), '-Match', match, '-OutDir', out, '-Mode', mode,
+    '-DurationMs', String(arg('duration', 800)), '-TriggerAtMs', String(arg('at', 150)),
+    ...(key ? ['-Key', key] : []), ...(click ? ['-Click', click] : []), ...(process.argv.includes('--focus') ? ['-Focus'] : []),
+  ];
+  const r = spawnSync('powershell', ps, { encoding: 'utf8', timeout: 120000 });
+  try {
+    return JSON.parse(r.stdout.trim().split('\n').pop());
+  } catch {
+    return { error: (r.stderr || r.stdout || 'capture failed').trim().slice(0, 500) };
+  }
+}
+
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : fallback;
@@ -63,7 +175,8 @@ function main() {
     console.log('Usage: dis-capture.mjs shot|frames --pid <pid> | --window <text> [--duration ms] [--key keys | --click x,y] [--at ms] [--out dir]');
     process.exit(2);
   }
-  if (process.platform !== 'win32') {
+  const backend = { win32: captureWin, darwin: captureMac }[process.platform];
+  if (!backend) {
     console.log(JSON.stringify({ tool: 'dis-capture', error: `runtime capture is not implemented on ${process.platform}; report runtime rules as unverified` }));
     process.exit(3);
   }
@@ -72,22 +185,15 @@ function main() {
   const out = path.resolve(arg('out', app ? path.join(app, '.design-intelligence', 'evidence') : path.join(os.tmpdir(), 'dis-evidence')));
   const key = arg('key', '');
   const click = arg('click', '');
-  const ps = [
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(HERE, 'capture-win.ps1'),
-    '-ProcessId', String(arg('pid', 0)), '-Match', arg('window', ''), '-OutDir', out, '-Mode', mode,
-    '-DurationMs', String(arg('duration', 800)), '-TriggerAtMs', String(arg('at', 150)),
-    ...(key ? ['-Key', key] : []), ...(click ? ['-Click', click] : []), ...(process.argv.includes('--focus') ? ['-Focus'] : []),
-  ];
-  const r = spawnSync('powershell', ps, { encoding: 'utf8', timeout: 120000 });
-  let m;
-  try {
-    m = JSON.parse(r.stdout.trim().split('\n').pop());
-  } catch {
-    console.log(JSON.stringify({ tool: 'dis-capture', error: (r.stderr || r.stdout || 'capture failed').trim().slice(0, 500) }));
-    process.exit(1);
+  const pid = Number(arg('pid', 0)) || 0;
+  const match = arg('window', '');
+  if (!pid && !match) {
+    console.log('Pass --pid <pid> or --window <title or process text> to choose the window.');
+    process.exit(2);
   }
+  const m = backend({ mode, pid, match, out, key, click });
   if (m.error) {
-    console.log(JSON.stringify(m));
+    console.log(JSON.stringify({ tool: 'dis-capture', ...m }));
     process.exit(1);
   }
   m.trigger = key ? `key ${key}` : click ? `click ${click}` : null;

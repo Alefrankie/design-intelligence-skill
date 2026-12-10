@@ -135,7 +135,11 @@ function hooks(file, want) {
       else delete data.hooks[event];
     }
     if (!Object.keys(data.hooks).length) delete data.hooks;
-    // Keep the file even when it ends up empty: agents create settings.json themselves.
+    // A file holding nothing but the DIS hooks was created by the installer: remove it.
+    if (!Object.keys(data).length) {
+      fs.unlinkSync(file);
+      return log('removed', norm(file));
+    }
     fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
     return log('updated', norm(file));
   }

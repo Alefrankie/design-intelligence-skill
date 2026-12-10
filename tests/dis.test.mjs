@@ -29,6 +29,14 @@ function makeApp() {
   return app;
 }
 
+/** Runs the installer against a throwaway home folder, never the real one. */
+function installer(home, ...args) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
+  return spawnSync(process.execPath, [path.join(ROOT, 'tools', 'install.mjs'), ...args], { env, encoding: 'utf8' });
+}
+
 function hook(input, args = []) {
   const r = spawnSync(process.execPath, [HOOK, ...args], { input: JSON.stringify(input), encoding: 'utf8' });
   return r.stdout ? JSON.parse(r.stdout) : null;
@@ -263,4 +271,62 @@ test('Codex is briefed after its first UI edit', () => {
 test('the always-loaded instruction stays small', () => {
   const words = fs.readFileSync(path.join(ROOT, 'global.md'), 'utf8').split(/\s+/).length;
   assert.ok(words < 110, `global.md has ${words} words`);
+});
+
+test('installer: install is idempotent, repairs a dangling link and uninstall restores every file', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-home-'));
+  const w = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
+    fs.writeFileSync(path.join(home, rel), text);
+  };
+  const userMd = '# My rules\n\nBe brief.\n';
+  const userSettings = JSON.stringify({ model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }, null, 2) + '\n';
+  w('.claude/CLAUDE.md', userMd);
+  w('.claude/settings.json', userSettings);
+  fs.mkdirSync(path.join(home, '.codex'));
+  // A link left behind by a clone that was moved away.
+  const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-gone-'));
+  fs.mkdirSync(path.join(home, '.agents', 'skills'), { recursive: true });
+  const homeLink = path.join(home, '.agents', 'skills', 'design-intelligence-skill');
+  fs.symlinkSync(gone, homeLink, 'junction');
+  fs.rmSync(gone, { recursive: true });
+
+  const first = installer(home);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.match(first.stdout, /relinked/);
+  assert.equal(fs.realpathSync(homeLink).toLowerCase(), fs.realpathSync(ROOT).toLowerCase());
+  assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'design-intelligence-skill', 'SKILL.md')));
+  const md = fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8');
+  assert.ok(md.startsWith(userMd.trim()) && md.includes('<!-- design-intelligence:global -->'));
+  assert.match(fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8'), /design-intelligence:global/);
+  const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.equal(settings.hooks.Stop.length, 2);
+  assert.ok(settings.hooks.PreToolUse[0].hooks[0].command.includes('dis-hook.mjs'));
+
+  const again = installer(home);
+  assert.doesNotMatch(again.stdout, /created|updated|linked/);
+  // Claude Code may save settings.json with its keys in another order: that is not an outdated install.
+  const sorted = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().reverse().map((k) => [k, sorted(v[k])])) : Array.isArray(v) ? v.map(sorted) : v);
+  const settingsFile = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(settingsFile, JSON.stringify(sorted(JSON.parse(fs.readFileSync(settingsFile, 'utf8'))), null, 2) + '\n');
+  const check = installer(home, '--check');
+  assert.equal(check.status, 0);
+  assert.doesNotMatch(check.stdout, /missing|outdated|broken/);
+
+  const removed = installer(home, '--uninstall');
+  assert.equal(removed.status, 0, removed.stderr + removed.stdout);
+  assert.equal(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), userMd);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')), JSON.parse(userSettings));
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'AGENTS.md')));
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'hooks.json')) || !/dis-hook/.test(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8')));
+  assert.ok(!fs.lstatSync(homeLink, { throwIfNoEntry: false }));
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'skills', 'design-intelligence-skill')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'SKILL.md')), 'uninstall must never touch the clone');
+});
+
+test('installer: says so when no agent is installed', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-empty-'));
+  const r = installer(home);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /No agent configuration found/);
 });

@@ -11,33 +11,74 @@ DIS keeps every UI change an agent makes consistent with two things at once: the
 - **Per-app direction.** Each app keeps a `.design-intelligence/` folder with `direction.md` (the accepted art direction and the preferences you confirmed in conversation) and `components.md` (the shared components to reuse). Agents follow it instead of asking again.
 - **Mechanical enforcement.** A Claude Code / Codex hook lints every UI edit against a baseline, reports only the findings the edit introduced, and, at the end of the turn, validates that the reply ends with a complete `DIS checklist` backed by real evidence (`file:line` references that exist, runtime captures from this session, sibling files accounted for).
 
+## Requirements
+
+- [Node.js](https://nodejs.org) 26 or later, on `PATH`. No npm packages are needed.
+- [Git](https://git-scm.com).
+- At least one agent that has been run once on this machine, so its config folder exists: [Claude Code](https://docs.claude.com/en/docs/claude-code) (`~/.claude`), [Codex CLI](https://github.com/openai/codex) (`~/.codex`) or [Gemini CLI](https://github.com/google-gemini/gemini-cli) / Antigravity (`~/.gemini`).
+
 ## Install
 
-Requires a recent [Node.js](https://nodejs.org) (tested with Node 26). No npm dependencies.
+Clone the repo into `~/.agents/skills/design-intelligence-skill` and run the installer. The hooks run from the clone, so keep it in that folder.
+
+**macOS / Linux**
 
 ```sh
-git clone https://github.com/Alefrankie/design-intelligence-skill.git
-cd design-intelligence-skill
-node tools/install.mjs          # install or update
-node tools/install.mjs --check  # report what is missing or outdated, without writing
+git clone https://github.com/Alefrankie/design-intelligence-skill.git ~/.agents/skills/design-intelligence-skill
+~/.agents/skills/design-intelligence-skill/install.sh
 ```
 
-On Windows you can also run `./install.ps1` (or `./install.ps1 -Check`).
+**Windows (PowerShell)**
 
-The installer is idempotent. It:
+```powershell
+git clone https://github.com/Alefrankie/design-intelligence-skill.git "$HOME\.agents\skills\design-intelligence-skill"
+& "$HOME\.agents\skills\design-intelligence-skill\install.ps1"
+```
 
-1. links the skill into `~/.agents/skills` and each Claude Code profile's skills folder;
-2. writes `global.md` as a marked block into the user-level instructions of
+Then **restart your agents** so they load the new instructions and hooks. If you use Codex, open `/hooks` once and trust the DIS hooks: Codex does not run a new hook until you do.
+
+The installer prints one line per file it touched (`linked`, `created`, `updated`, `ok`). It finds every agent on the machine and, for each one:
+
+1. links the skill into `~/.agents/skills` and each Claude Code profile's `skills` folder;
+2. adds `global.md`, between `<!-- design-intelligence:global -->` markers, to the user-level instructions of
    - Claude Code: `~/.claude/CLAUDE.md` and `$CLAUDE_CONFIG_DIR/CLAUDE.md`
-   - Codex: `~/.codex/AGENTS.md` and `$CODEX_HOME/AGENTS.md`
+   - Codex: `~/.codex/AGENTS.md` and `$CODEX_HOME/AGENTS.md` (or a non-empty `AGENTS.override.md`)
    - Gemini CLI / Antigravity: `~/.gemini/GEMINI.md`
 3. registers `tools/dis-hook.mjs` in every Claude Code `settings.json` and Codex `hooks.json`.
 
-If a tool gives agents one config folder per account, list those folders in `~/.agents/dis-profiles.json` (`*` matches one path segment) and run the installer again:
+Your existing instructions, settings and hooks are kept; only the DIS block and the DIS hook entries are added.
+
+### Check, update and uninstall
+
+The commands below use the macOS/Linux script; on Windows use `install.ps1` with `-Check` or `-Uninstall` instead.
+
+```sh
+cd ~/.agents/skills/design-intelligence-skill
+
+./install.sh --check            # report what is missing or outdated, without writing anything
+git pull && ./install.sh        # update to the latest version
+./install.sh --uninstall        # remove the links, instruction blocks and hooks DIS added
+```
+
+Running the installer again is always safe: it only changes what is missing or outdated. Run it again after installing a new agent, adding a profile, or moving the clone. After `--uninstall`, delete the clone folder if you no longer want it.
+
+### Several accounts or profiles
+
+If a tool gives each agent account its own config folder, list those folders in `~/.agents/dis-profiles.json` (`*` matches one path segment, `~` is your home folder) and run the installer again:
 
 ```json
-{ "claude": ["C:/path/to/accounts/claude/*"], "codex": ["C:/path/to/accounts/codex/*"] }
+{ "claude": ["~/path/to/accounts/claude/*"], "codex": ["~/path/to/accounts/codex/*"] }
 ```
+
+### Troubleshooting
+
+| Message | What to do |
+| --- | --- |
+| `DIS needs Node.js 26 or later` | Install or switch to Node.js 26+ (`node --version`) and run the installer again. |
+| `No agent configuration found` | Run Claude Code, Codex or Gemini CLI once, then run the installer again. |
+| `conflict … is another installation` | Another copy of DIS is linked there. Remove that copy (or run its own `--uninstall`) and install again. |
+| `… is not valid JSON` | That `settings.json` or `hooks.json` has a syntax error. Fix it, then run the installer again. |
+| The agent ignores DIS | Restart the agent; in Codex, trust the hooks in `/hooks`. Then check `./install.sh --check`. |
 
 ## Using it in an app
 
@@ -66,17 +107,17 @@ Runtime evidence: screenshot of the composer at 900x600 after sending; or "none 
 
 | Tool | What it does |
 | --- | --- |
-| [`tools/install.mjs`](tools/install.mjs) | Global installer described above. |
+| [`tools/install.mjs`](tools/install.mjs) | The installer behind `install.sh` and `install.ps1`: `--check`, `--uninstall`. |
 | [`tools/dis-hook.mjs`](tools/dis-hook.mjs) | Claude Code / Codex hook: baseline lint before a UI edit, new findings after it, reply validation at the end of the turn. Blocks up to 3 times per batch of edits, then tells the user the reply is unverified. |
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, CSS, React, Rust/GPUI, SwiftUI, Compose and Flutter. |
 | [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. Windows only for now. |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final `DIS checklist` is complete and that its evidence exists. Used by the hook. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
 
-Lint an app:
+Agents run these tools themselves when DIS applies. To lint an app by hand:
 
 ```sh
-node tools/dis-lint.mjs --app path/to/app --all
+node ~/.agents/skills/design-intelligence-skill/tools/dis-lint.mjs --app path/to/app --all
 ```
 
 Configure it in `<app>/.design-intelligence/lint.json` (every key optional):
@@ -98,7 +139,7 @@ A line ending in `dis-lint-ignore` is skipped.
 ## Tests
 
 ```sh
-node --test tests/                          # hook, lint, reply and capture analysis
+node --test tests/                            # installer, hook, lint, reply and capture analysis
 powershell -File tests/capture-scenarios.ps1  # live window capture scenarios (Windows)
 ```
 
@@ -109,7 +150,8 @@ SKILL.md        workflow: when DIS applies, initialization, report format, tools
 rules.md        the design rules checklist
 procedure.md    injected by the hook at the first UI edit of a session
 global.md       the always-loaded trigger written into agent instructions
-install.ps1     Windows wrapper for tools/install.mjs
+install.sh      installer for macOS / Linux (wraps tools/install.mjs)
+install.ps1     installer for Windows (wraps tools/install.mjs)
 tools/          installer, hook, linter, capture and reply checks
 tests/          node:test suite and capture scenarios
 ```

@@ -9,27 +9,55 @@
 // Tools that run agents with their own config folders (one per account, for example) can be added without changing
 // this script: list those folders in ~/.agents/dis-profiles.json, `*` matching one path segment:
 //   { "claude": ["C:/path/to/accounts/claude/*"], "codex": ["C:/path/to/accounts/codex/*"] }
-// Idempotent: run it again after adding a profile. Replaces the old `design-intelligence:router` block.
-// Usage: node tools/install.mjs [--check]
+// Idempotent: run it again after adding a profile, updating or moving the clone. Replaces the old
+// `design-intelligence:router` block. --uninstall removes everything it added and leaves the rest of each file intact.
+// Usage: node tools/install.mjs [--check | --uninstall]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const MIN_NODE = 26;
+if (Number(process.versions.node.split('.')[0]) < MIN_NODE) {
+  console.error(`DIS needs Node.js ${MIN_NODE} or later; this is ${process.version}. Install a newer Node.js and run this again.`);
+  process.exit(1);
+}
+
 const args = process.argv.slice(2);
 const CHECK = args.includes('--check');
+const UNINSTALL = args.includes('--uninstall');
+if (args.some((a) => !['--check', '--uninstall'].includes(a)) || (CHECK && UNINSTALL)) {
+  console.error('Usage: node tools/install.mjs [--check | --uninstall]');
+  process.exit(2);
+}
 const SKILL = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
 const HOME = os.homedir();
 const norm = (p) => p.replace(/\\/g, '/');
+const same = (a, b) => norm(path.resolve(a)).toLowerCase() === norm(path.resolve(b)).toLowerCase();
 const HOOK = `${norm(SKILL)}/tools/dis-hook.mjs`;
+const HOOK_RE = /dis-hook\.mjs/;
+const HOME_LINK = path.join(HOME, '.agents', 'skills', 'design-intelligence-skill');
 const OPEN = '<!-- design-intelligence:global -->';
 const CLOSE = '<!-- /design-intelligence:global -->';
 const LEGACY = /\r?\n*<!-- design-intelligence:router -->[\s\S]*?<!-- \/design-intelligence:router -->\r?\n*/g;
 const BLOCK = `${OPEN}\n${fs.readFileSync(path.join(SKILL, 'global.md'), 'utf8').trim()}\n${CLOSE}`;
 const log = (status, what) => console.log(`${status.padEnd(9)} ${what}`);
 const exists = (p) => !!p && fs.existsSync(p);
+const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
 const uniq = (list) => [...new Map(list.filter(Boolean).map((p) => [norm(path.resolve(p)).toLowerCase(), path.resolve(p)])).values()];
 const dirs = (p) => (exists(p) ? fs.readdirSync(p, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(p, e.name)) : []);
+
+/** JSON with object keys sorted, to compare values regardless of key order. */
+const canonical = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+
+function readJson(file) {
+  const current = exists(file) ? fs.readFileSync(file, 'utf8') : '';
+  try {
+    return { current, data: current.trim() ? JSON.parse(current) : {} };
+  } catch (e) {
+    throw new Error(`${norm(file)} is not valid JSON (${e.message}). Fix or remove it and run this again.`);
+  }
+}
 
 /** Returns `text` with the DIS block in place of the old one (or appended) and the legacy router removed. */
 function withBlock(text) {
@@ -41,9 +69,23 @@ function withBlock(text) {
   return body ? `${body}\n\n${BLOCK}\n` : `${BLOCK}\n`;
 }
 
+/** Returns `text` without the DIS block or the legacy router. */
+function withoutBlock(text) {
+  let clean = text.replace(LEGACY, '\n\n');
+  const start = clean.indexOf(OPEN);
+  const end = clean.indexOf(CLOSE);
+  if (start >= 0 && end > start) clean = clean.slice(0, start).trimEnd() + '\n\n' + clean.slice(end + CLOSE.length).trimStart();
+  clean = clean.trim();
+  return clean ? `${clean}\n` : '';
+}
+
 function write(file, next, current) {
-  if (next === current) return log('ok', norm(file));
+  if (next === current) return log(UNINSTALL ? 'clean' : 'ok', norm(file));
   if (CHECK) return log('outdated', norm(file));
+  if (UNINSTALL && next === '') {
+    fs.unlinkSync(file);
+    return log('removed', norm(file));
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, next);
   log(current === '' ? 'created' : 'updated', norm(file));
@@ -51,35 +93,64 @@ function write(file, next, current) {
 
 function instructions(file) {
   const current = exists(file) ? fs.readFileSync(file, 'utf8') : '';
-  write(file, withBlock(current), current);
+  if (UNINSTALL && !current) return;
+  write(file, UNINSTALL ? withoutBlock(current) : withBlock(current), current);
 }
 
-function link(at, target = SKILL) {
+function link(at) {
+  const st = lstat(at);
+  if (UNINSTALL) {
+    if (!st) return;
+    if (!st.isSymbolicLink()) {
+      if (same(fs.realpathSync(at), SKILL)) log('kept', `${norm(at)} is this clone itself; delete the folder to remove it`);
+      return;
+    }
+    if (exists(at) && !same(fs.realpathSync(at), SKILL)) return log('skipped', `${norm(at)} is another installation`);
+    fs.unlinkSync(at);
+    return log('unlinked', norm(at));
+  }
   if (exists(at)) {
-    if (fs.realpathSync(at).toLowerCase() !== fs.realpathSync(target).toLowerCase()) log('conflict', `${norm(at)} is another installation; left intact`);
+    if (!same(fs.realpathSync(at), SKILL)) log('conflict', `${norm(at)} is another installation; left intact`);
     else log('ok', norm(at));
     return;
   }
-  if (CHECK) return log('missing', norm(at));
+  if (CHECK) return log(st ? 'broken' : 'missing', norm(at));
+  // A link left dangling by a moved or deleted clone is replaced.
+  if (st?.isSymbolicLink()) fs.unlinkSync(at);
   fs.mkdirSync(path.dirname(at), { recursive: true });
-  fs.symlinkSync(target, at, 'junction');
-  log('linked', `${norm(at)} -> ${norm(target)}`);
+  fs.symlinkSync(SKILL, at, 'junction');
+  log(st ? 'relinked' : 'linked', `${norm(at)} -> ${norm(SKILL)}`);
 }
 
 /** Sets one DIS entry per event in a hooks file (Claude settings.json or Codex hooks.json), in place when present. */
 function hooks(file, want) {
-  const current = exists(file) ? fs.readFileSync(file, 'utf8') : '';
-  const data = current ? JSON.parse(current) : {};
+  const { current, data } = readJson(file);
+  if (UNINSTALL) {
+    const ours = (g) => (g.hooks ?? []).some((h) => HOOK_RE.test(h.command ?? ''));
+    const events = Object.keys(data.hooks ?? {}).filter((e) => (data.hooks[e] ?? []).some(ours));
+    if (!events.length) return current && log('clean', norm(file));
+    for (const event of events) {
+      const groups = data.hooks[event].filter((g) => !ours(g));
+      if (groups.length) data.hooks[event] = groups;
+      else delete data.hooks[event];
+    }
+    if (!Object.keys(data.hooks).length) delete data.hooks;
+    // Keep the file even when it ends up empty: agents create settings.json themselves.
+    fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+    return log('updated', norm(file));
+  }
   data.hooks ??= {};
   for (const [event, { command, matcher, timeout, statusMessage }] of Object.entries(want)) {
     const groups = (data.hooks[event] ??= []);
     const entry = { type: 'command', command, timeout, ...(statusMessage && { statusMessage }) };
-    const at = groups.findIndex((g) => (g.hooks ?? []).some((h) => /dis-hook\.mjs/.test(h.command ?? '')));
-    // Keep the position of an existing entry: Codex trusts hooks by their index.
-    if (at >= 0) groups[at] = { ...(matcher && { matcher }), hooks: [entry] };
-    else groups.push({ ...(matcher && { matcher }), hooks: [entry] });
+    const group = { ...(matcher && { matcher }), hooks: [entry] };
+    const at = groups.findIndex((g) => (g.hooks ?? []).some((h) => HOOK_RE.test(h.command ?? '')));
+    // Keep the position of an existing entry: Codex trusts hooks by their index. Agents may reorder the keys of
+    // settings.json when they save it; an entry that differs only in key order is left as it is.
+    if (at >= 0) { if (canonical(groups[at]) !== canonical(group)) groups[at] = group; }
+    else groups.push(group);
     // Drop any further duplicates left by older installers.
-    data.hooks[event] = groups.filter((g, i) => i === (at >= 0 ? at : groups.length - 1) || !(g.hooks ?? []).some((h) => /dis-hook\.mjs/.test(h.command ?? '')));
+    data.hooks[event] = groups.filter((g, i) => i === (at >= 0 ? at : groups.length - 1) || !(g.hooks ?? []).some((h) => HOOK_RE.test(h.command ?? '')));
   }
   write(file, JSON.stringify(data, null, 2) + '\n', current);
 }
@@ -87,7 +158,7 @@ function hooks(file, want) {
 // --- Profiles -------------------------------------------------------------------------------------------------
 /** Expands a path whose segments may contain `*` into the existing directories it matches. */
 function expand(pattern) {
-  const parts = norm(pattern).split('/');
+  const parts = norm(pattern.replace(/^~(?=[\\/]|$)/, HOME)).split('/');
   let found = [parts[0] === '' ? '/' : parts[0] + '/'];
   for (const part of parts.slice(1).filter(Boolean)) {
     const re = new RegExp('^' + part.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
@@ -95,44 +166,72 @@ function expand(pattern) {
   }
   return found.filter(exists);
 }
-const extraFile = path.join(HOME, '.agents', 'dis-profiles.json');
-const extra = exists(extraFile) ? JSON.parse(fs.readFileSync(extraFile, 'utf8')) : {};
-const listed = (kind) => (extra[kind] ?? []).flatMap(expand);
 
-const claudeProfiles = uniq([path.join(HOME, '.claude'), process.env.CLAUDE_CONFIG_DIR, ...listed('claude')]).filter(exists);
-const codexHomes = uniq([path.join(HOME, '.codex'), process.env.CODEX_HOME, ...listed('codex')]).filter(exists);
+function main() {
+  const extraFile = path.join(HOME, '.agents', 'dis-profiles.json');
+  const extra = readJson(extraFile).data;
+  const listed = (kind) => (extra[kind] ?? []).flatMap(expand);
 
-console.log(`DIS ${CHECK ? 'check' : 'install'} from ${norm(SKILL)}${exists(extraFile) ? ` (extra profiles from ${norm(extraFile)})` : ''}
-`);
+  const claudeProfiles = uniq([path.join(HOME, '.claude'), process.env.CLAUDE_CONFIG_DIR, ...listed('claude')]).filter(exists);
+  const codexHomes = uniq([path.join(HOME, '.codex'), process.env.CODEX_HOME, ...listed('codex')]).filter(exists);
+  const gemini = exists(path.join(HOME, '.gemini'));
 
-console.log('Skill links');
-link(path.join(HOME, '.agents', 'skills', 'design-intelligence-skill'));
-for (const p of claudeProfiles) link(path.join(p, 'skills', 'design-intelligence-skill'));
+  const mode = UNINSTALL ? 'uninstall' : CHECK ? 'check' : 'install';
+  console.log(`DIS ${mode} from ${norm(SKILL)}${exists(extraFile) ? ` (extra profiles from ${norm(extraFile)})` : ''}\n`);
 
-console.log('\nInstructions');
-for (const p of claudeProfiles) instructions(path.join(p, 'CLAUDE.md'));
-for (const h of codexHomes) {
-  const override = path.join(h, 'AGENTS.override.md');
-  instructions(exists(override) && fs.statSync(override).size > 0 ? override : path.join(h, 'AGENTS.md'));
+  if (!claudeProfiles.length && !codexHomes.length && !gemini) {
+    console.log('No agent configuration found (~/.claude, ~/.codex or ~/.gemini).');
+    console.log('Run Claude Code, Codex or Gemini CLI once so it creates its folder, then run this again.');
+    if (!UNINSTALL) process.exitCode = 1;
+  }
+
+  console.log('Skill links');
+  link(HOME_LINK);
+  for (const p of claudeProfiles) link(path.join(p, 'skills', 'design-intelligence-skill'));
+
+  console.log('\nInstructions');
+  for (const p of claudeProfiles) instructions(path.join(p, 'CLAUDE.md'));
+  for (const h of codexHomes) {
+    const override = path.join(h, 'AGENTS.override.md');
+    instructions(exists(override) && fs.statSync(override).size > 0 ? override : path.join(h, 'AGENTS.md'));
+  }
+  if (gemini) instructions(path.join(HOME, '.gemini', 'GEMINI.md'));
+
+  console.log('\nHooks');
+  const claude = `node "${HOOK}"`;
+  for (const p of claudeProfiles) {
+    hooks(path.join(p, 'settings.json'), {
+      PreToolUse: { command: claude, matcher: 'Edit|Write|MultiEdit', timeout: 5, statusMessage: 'DIS: rules for this UI edit' },
+      PostToolUse: { command: claude, matcher: 'Edit|Write|MultiEdit', timeout: 15, statusMessage: 'DIS: linting the edit' },
+      Stop: { command: claude, timeout: 10, statusMessage: 'DIS: checklist' },
+      SubagentStop: { command: claude, timeout: 10, statusMessage: 'DIS: checklist' },
+    });
+  }
+  const codexCmd = `node "${HOOK}" --agent codex`;
+  for (const h of codexHomes) {
+    hooks(path.join(h, 'hooks.json'), {
+      PreToolUse: { command: codexCmd, matcher: '^(apply_patch|Edit|Write)$', timeout: 10, statusMessage: 'DIS: lint baseline' },
+      PostToolUse: { command: codexCmd, matcher: '^(apply_patch|Edit|Write)$', timeout: 15, statusMessage: 'DIS: linting the edit' },
+      Stop: { command: codexCmd, timeout: 10, statusMessage: 'DIS: checklist' },
+    });
+  }
+
+  if (UNINSTALL) {
+    console.log('\nDIS is removed. Restart your agents; the clone itself was left in place.');
+    return;
+  }
+  if (codexHomes.length) console.log('\n          Codex runs new or changed hooks only after you trust them once (/hooks in the Codex CLI).');
+  if (!CHECK) {
+    if (!same(SKILL, HOME_LINK)) {
+      console.log(`\nThe hooks run from ${norm(SKILL)}: keep this folder where it is. If you move it, run this installer again.`);
+    }
+    console.log('\nDone. Restart your agents so they load the new instructions and hooks.');
+  }
 }
-if (exists(path.join(HOME, '.gemini'))) instructions(path.join(HOME, '.gemini', 'GEMINI.md'));
 
-console.log('\nHooks');
-const claude = `node "${HOOK}"`;
-for (const p of claudeProfiles) {
-  hooks(path.join(p, 'settings.json'), {
-    PreToolUse: { command: claude, matcher: 'Edit|Write|MultiEdit', timeout: 5, statusMessage: 'DIS: rules for this UI edit' },
-    PostToolUse: { command: claude, matcher: 'Edit|Write|MultiEdit', timeout: 15, statusMessage: 'DIS: linting the edit' },
-    Stop: { command: claude, timeout: 10, statusMessage: 'DIS: checklist' },
-    SubagentStop: { command: claude, timeout: 10, statusMessage: 'DIS: checklist' },
-  });
+try {
+  main();
+} catch (e) {
+  console.error(`\nDIS ${UNINSTALL ? 'uninstall' : 'install'} stopped: ${e.message}`);
+  process.exit(1);
 }
-const codexCmd = `node "${HOOK}" --agent codex`;
-for (const h of codexHomes) {
-  hooks(path.join(h, 'hooks.json'), {
-    PreToolUse: { command: codexCmd, matcher: '^(apply_patch|Edit|Write)$', timeout: 10, statusMessage: 'DIS: lint baseline' },
-    PostToolUse: { command: codexCmd, matcher: '^(apply_patch|Edit|Write)$', timeout: 15, statusMessage: 'DIS: linting the edit' },
-    Stop: { command: codexCmd, timeout: 10, statusMessage: 'DIS: checklist' },
-  });
-}
-if (codexHomes.length) console.log('          Codex runs new or changed hooks only after you trust them once (/hooks in the Codex CLI).');

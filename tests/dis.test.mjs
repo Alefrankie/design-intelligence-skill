@@ -1,0 +1,266 @@
+// node --test tests/
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { checkReply, findSiblings, ruleNames } from '../tools/dis-reply.mjs';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const HOOK = path.join(ROOT, 'tools', 'dis-hook.mjs');
+
+/** A small initialized app: a button component, two screens that use it, one that does not. */
+function makeApp() {
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-app-'));
+  const w = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(app, rel)), { recursive: true });
+    fs.writeFileSync(path.join(app, rel), text);
+  };
+  w('docs/decisions/DR-0001-direction.md', '---\nstatus: accepted\n---\n');
+  w('.design-intelligence/direction.md', '---\ndecision: DR-0001\naccepted: 2026-01-01\ncomponents: components.md\n---\n# Direction\n');
+  w('.design-intelligence/components.md', '# Components\n');
+  w('src/theme.css', ':root {\n  --accent: #f59e0b;\n}\n');
+  w('src/PrimaryButton.svelte', '<button class="primary">{label}</button>\n<style>\n  .primary { color: var(--accent); }\n</style>\n');
+  w('src/Checkout.svelte', '<script>import PrimaryButton from "./PrimaryButton.svelte";</script>\n<PrimaryButton label={payLabel} />\n');
+  w('src/Signup.svelte', '<script>import PrimaryButton from "./PrimaryButton.svelte";</script>\n<PrimaryButton label={joinLabel} />\n');
+  w('src/About.svelte', '<p>{aboutText}</p>\n');
+  return app;
+}
+
+function hook(input, args = []) {
+  const r = spawnSync(process.execPath, [HOOK, ...args], { input: JSON.stringify(input), encoding: 'utf8' });
+  return r.stdout ? JSON.parse(r.stdout) : null;
+}
+
+const GOOD = (file) => `Done.
+
+DIS checklist:
+- Tokens, not values: satisfied, ${file}:3 takes the colour from var(--accent).
+- Complete language: not applicable, the edit adds no visible text.
+- Same component, same look: unverified, no capture tool in this session to compare screens.
+Siblings checked: Checkout.svelte and Signup.svelte render PrimaryButton unchanged.
+Runtime evidence: none gathered, there is no way to run the app in this environment.`;
+
+test('rule names come from rules.md', () => {
+  const names = ruleNames();
+  for (const n of ['Tokens, not values', 'Complete language', 'Whole system', 'Anchored input', 'Motion evidence']) assert.ok(names.includes(n), n);
+});
+
+test('a complete, verifiable checklist passes', () => {
+  const app = makeApp();
+  const problems = checkReply(GOOD('src/PrimaryButton.svelte'), { bases: [app], required: ['Tokens, not values', 'Complete language'], siblings: [path.join(app, 'src/Checkout.svelte'), path.join(app, 'src/Signup.svelte')] });
+  assert.deepEqual(problems, []);
+});
+
+test('headings alone do not pass', () => {
+  const p = checkReply('DIS checklist: all good\nRuntime evidence: none', { bases: [], required: ['Tokens, not values'] });
+  assert.ok(p.some((x) => /no entries/.test(x)));
+  assert.ok(p.some((x) => /without saying why/.test(x)));
+  assert.ok(p.some((x) => /missing "Tokens, not values"/.test(x)));
+});
+
+test('satisfied needs evidence, and cited files and lines must exist', () => {
+  const app = makeApp();
+  const reply = `DIS checklist:
+- Tokens, not values: satisfied, everything uses tokens.
+- Complete language: satisfied, src/Nope.svelte:4 uses the catalog.
+- Whole system: satisfied, src/PrimaryButton.svelte:999 covers it.
+- Made up rule: satisfied, src/PrimaryButton.svelte:1.
+- Grouped peers: fine.
+Runtime evidence: none gathered, no runtime is available here at all.`;
+  const p = checkReply(reply, { bases: [app] });
+  assert.ok(p.some((x) => /Tokens, not values: satisfied without verifiable evidence/.test(x)));
+  assert.ok(p.some((x) => /Nope\.svelte:4, which does not exist/.test(x)));
+  assert.ok(p.some((x) => /past the end of the file/.test(x)));
+  assert.ok(p.some((x) => /does not start with a rule name/.test(x)));
+  assert.ok(p.some((x) => /Grouped peers: no status/.test(x)));
+});
+
+test('runtime claims need runtime evidence', () => {
+  const reply = `DIS checklist:
+- Tokens, not values: satisfied, seen in the screenshot of the running app.
+- Complete language: not applicable, no visible text changed.
+Runtime evidence: none gathered, the app cannot be launched here.`;
+  const p = checkReply(reply, { bases: [] });
+  assert.ok(p.some((x) => /says none was gathered/.test(x)));
+  const withShot = reply.replace('Runtime evidence: none gathered, the app cannot be launched here.', 'Runtime evidence: captura C:/nowhere/shot.png of the window.');
+  assert.ok(checkReply(withShot, { bases: [] }).some((x) => /shot\.png, which does not exist/.test(x)));
+});
+
+test('a rule dis-lint still reports cannot be satisfied', () => {
+  const app = makeApp();
+  const p = checkReply(GOOD('src/PrimaryButton.svelte'), { bases: [app], lintOpen: [{ rule: 'Tokens, not values', file: path.join(app, 'src/PrimaryButton.svelte'), line: 3 }] });
+  assert.ok(p.some((x) => /still reports PrimaryButton\.svelte:3/.test(x)));
+});
+
+test('siblings are the untouched files that share what the edit used', () => {
+  const app = makeApp();
+  const ui = ['PrimaryButton.svelte', 'Checkout.svelte', 'Signup.svelte', 'About.svelte'].map((f) => path.join(app, 'src', f));
+  const sib = findSiblings(ui, [ui[0]], ['PrimaryButton']).map((f) => path.basename(f)).sort();
+  assert.deepEqual(sib, ['Checkout.svelte', 'Signup.svelte']);
+  const p = checkReply(GOOD('src/PrimaryButton.svelte').replace(' and Signup.svelte', ''), { bases: [app], siblings: ui.slice(1, 3) });
+  assert.ok(p.some((x) => /does not account for Signup\.svelte/.test(x)));
+});
+
+test('hook: reports only findings the edit added, then validates the reply and finds siblings', () => {
+  const app = makeApp();
+  const file = path.join(app, 'src/PrimaryButton.svelte');
+  const session = `t${Date.now()}`;
+  const edit = { tool_name: 'Edit', tool_input: { file_path: file, new_string: '.primary { color: #ff0000; }' } };
+  // An older finding exists before the edit; it must not be reported as new.
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('</style>', '  .old { background: #000000; }\n</style>'));
+  const pre = hook({ hook_event_name: 'PreToolUse', session_id: session, cwd: app, ...edit });
+  assert.match(pre.hookSpecificOutput.additionalContext, /DIS applies/);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('var(--accent)', '#ff0000'));
+  const post = hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, ...edit });
+  const ctx = post.hookSpecificOutput.additionalContext;
+  assert.match(ctx, /#ff0000/);
+  assert.doesNotMatch(ctx, /#000000/);
+  assert.match(ctx, /1 older finding/);
+
+  const stop = hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: GOOD('src/PrimaryButton.svelte') });
+  assert.equal(stop.decision, 'block');
+  assert.match(stop.reason, /Tokens, not values: marked satisfied, but dis-lint still reports/);
+  assert.match(stop.reason, /Checkout\.svelte/);
+
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('#ff0000', 'var(--accent)'));
+  const ok = hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: GOOD('src/PrimaryButton.svelte') });
+  assert.equal(ok, null);
+});
+
+test('hook: gives up after three blocks and tells the user', () => {
+  const app = makeApp();
+  const file = path.join(app, 'src/Checkout.svelte');
+  const session = `g${Date.now()}`;
+  hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, tool_input: { file_path: file, new_string: 'x' } });
+  for (let i = 1; i <= 3; i++) assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' }).decision, 'block');
+  const last = hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' });
+  assert.match(last.systemMessage, /still fails its checklist/);
+});
+
+test('hook: Codex apply_patch is tracked without PreToolUse context', () => {
+  const app = makeApp();
+  const session = `c${Date.now()}`;
+  const patch = { tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: src/About.svelte\n+<p>{aboutText}</p>\n*** End Patch' } };
+  assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: session, cwd: app, ...patch }, ['--agent', 'codex']), null);
+  hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, ...patch }, ['--agent', 'codex']);
+  assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' }, ['--agent', 'codex']).decision, 'block');
+});
+
+test('hook: ignores non-UI files', () => {
+  const app = makeApp();
+  assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: 'n', cwd: app, tool_input: { file_path: path.join(app, 'README.md') } }), null);
+});
+
+/** A fake dis-capture manifest with one image, as the capture tool writes it. */
+function manifest(dir, name, verdicts, capturedAt = new Date().toISOString()) {
+  const img = path.join(dir, `${name}.png`);
+  fs.writeFileSync(img, 'png');
+  const file = path.join(dir, `dis-capture-${name}.json`);
+  fs.writeFileSync(file, JSON.stringify({ tool: 'dis-capture', mode: 'frames', captured_at: capturedAt, files: [img], verdicts }));
+  return file.replace(/\\/g, '/');
+}
+
+const reply = (entries, evidence) => `DIS checklist:\n${entries.map((e) => `- ${e}`).join('\n')}\nRuntime evidence: ${evidence}`;
+
+test('runtime and motion rules are tagged in rules.md', async () => {
+  const { ruleTags } = await import('../tools/dis-reply.mjs');
+  const tags = ruleTags();
+  assert.equal(tags.get('Interaction transitions'), 'motion');
+  assert.equal(tags.get('Anchored input'), 'runtime');
+  assert.equal(tags.get('Tokens, not values'), undefined);
+});
+
+test('a runtime rule is not satisfied by source code alone', () => {
+  const app = makeApp();
+  const p = checkReply(reply(['Anchored input: satisfied, src/PrimaryButton.svelte:1 caps the queue height.'], 'none gathered, nothing could be launched here.'), { bases: [app] });
+  assert.ok(p.some((x) => /runtime rule is satisfied only by a dis-capture manifest/.test(x)));
+  const ok = checkReply(reply(['Anchored input: unverified, the app was not launched so the short window was not exercised.'], 'none gathered, nothing could be launched here.'), { bases: [app] });
+  assert.deepEqual(ok, []);
+});
+
+test('a motion rule needs an animated verdict in its own entry', () => {
+  const app = makeApp();
+  const animated = manifest(app, 'anim', { motion: 'animated: 14 changing frames over 268 ms' });
+  const cut = manifest(app, 'cut', { motion: 'cut: the change happened in 1 frame(s) over 0 ms' });
+  const good = checkReply(reply([`Interaction transitions: satisfied, the panel eases open in ${animated}.`], `${animated}`), { bases: [app] });
+  assert.deepEqual(good, []);
+  const bad = checkReply(reply([`Interaction transitions: satisfied, the panel opens, see ${cut}.`], `${cut}`), { bases: [app] });
+  assert.ok(bad.some((x) => /verdict is "animated"/.test(x)));
+  assert.ok(bad.some((x) => /motion verdict is "cut/.test(x)));
+});
+
+test('capture evidence must be from this session and must not contradict the claim', () => {
+  const app = makeApp();
+  const old = manifest(app, 'old', { stability: 'stable: nothing moved' }, '2020-01-01T00:00:00Z');
+  const edge = manifest(app, 'edge', { motion: 'animated: 6 changing frames over 120 ms', edges: "the change reaches the window's right edge: an overlay there may be cut" });
+  const p1 = checkReply(reply([`Layout stability: satisfied, idle capture ${old}.`], old), { bases: [app], since: Date.now() - 1000 });
+  assert.ok(p1.some((x) => /captured before this session/.test(x)));
+  const p2 = checkReply(reply([`Overlays are never covered or cut: satisfied, the menu opens in ${edge}.`], edge), { bases: [app] });
+  assert.ok(p2.some((x) => /may be cut/.test(x)));
+  const p3 = checkReply(reply(['Layout stability: satisfied, see dis-capture-missing.json.'], 'dis-capture-missing.json'), { bases: [app] });
+  assert.ok(p3.some((x) => /dis-capture-missing\.json, which does not exist/.test(x)));
+});
+
+test('capture analysis turns frames into verdicts', async () => {
+  const { analyse } = await import('../tools/dis-capture.mjs');
+  const base = { mode: 'frames', window: { rect: [0, 0, 400, 300], client: [0, 0, 400, 300] }, trigger_ms: 100 };
+  const frames = (changes) => changes.map(([t, c, box = [10, 10, 50, 20]]) => [t, c, ...box]);
+  assert.match(analyse({ ...base, frame_stats: frames([[120, 0.01], [140, 0.01], [160, 0.01], [220, 0.01]]) }).motion, /^animated/);
+  assert.match(analyse({ ...base, frame_stats: frames([[120, 0.2]]) }).motion, /^cut/);
+  assert.match(analyse({ ...base, frame_stats: frames([[120, 0]]) }).motion, /^none/);
+  assert.match(analyse({ ...base, frame_stats: frames([[120, 0.05, [300, 50, 100, 80]]]) }).edges, /right edge/);
+  assert.match(analyse({ ...base, frame_stats: frames([[120, 0]]) }, { key: '{TAB}' }).focus, /^no visible focus/);
+  assert.match(analyse({ ...base, trigger_ms: undefined, frame_stats: frames([[50, 0.01]]) }).stability, /^changed/);
+  assert.match(analyse({ ...base, blank: true, frame_stats: [] }).render, /blank/);
+});
+
+test('dis-lint applies the same checks to every UI technology', async () => {
+  const { lintRust, lintCode } = await import('../tools/dis-lint.mjs');
+  const cfg = { rust: { motionCalls: ['Animation::new'], textCalls: ['child'] } };
+  const allowed = () => false;
+  const rules = (found) => [...new Set(found.map((f) => f.rule))].sort();
+  const rust = 'div().p(px(12.)).rounded(px(12.)).child("Hola mundo")\n  .with_animation("x", Animation::new(Duration::from_millis(200)), f)\ndeferred(anchored().child(menu))\n.bg(rgb(0xff0000))';
+  assert.deepEqual(rules(lintRust(rust, 'a.rs', cfg, allowed)), ['copy', 'hex', 'menu', 'motion', 'radius', 'spacing']);
+  const tsx = `<div style={{ padding: 12, color: '#ff0000', transition: 'opacity 200ms' }}>Save changes</div>\n<ul role="menu"></ul>`;
+  assert.deepEqual(rules(lintCode(tsx, 'A.tsx', cfg, allowed)), ['copy', 'hex', 'menu', 'motion', 'spacing']);
+  const swift = 'Text("Guardar").padding(12).foregroundColor(Color(red: 1, green: 0, blue: 0))\n.animation(.easeInOut(duration: 0.3))\n.contextMenu { }';
+  assert.deepEqual(rules(lintCode(swift, 'A.swift', cfg, allowed)), ['copy', 'hex', 'menu', 'motion', 'spacing']);
+  const kotlin = 'Text("Guardar", modifier = Modifier.padding(12.dp), color = Color(0xFFFF0000))\nanimateFloatAsState(1f, tween(durationMillis = 300))\nDropdownMenu(expanded) { }';
+  assert.deepEqual(rules(lintCode(kotlin, 'A.kt', cfg, allowed)), ['copy', 'hex', 'menu', 'motion', 'spacing']);
+  const dart = "Text('Guardar'), Padding(padding: EdgeInsets.all(12)), Color(0xFFFF0000)\nAnimatedOpacity(duration: Duration(milliseconds: 300))\nshowMenu(context: c)";
+  assert.deepEqual(rules(lintCode(dart, 'a.dart', cfg, allowed)), ['copy', 'hex', 'menu', 'motion', 'spacing']);
+  const tokens = "export const ACCENT = '#f59e0b';\nconst SPACE_3 = 12;";
+  assert.deepEqual(lintCode(tokens, 'tokens.tsx', cfg, allowed), []);
+});
+
+test('the full procedure loads once, at the first UI edit, and never for backend work', () => {
+  const app = makeApp();
+  const session = `b${Date.now()}`;
+  fs.writeFileSync(path.join(app, 'server.py'), 'print(1)\n');
+  const backend = { hook_event_name: 'PreToolUse', session_id: session, cwd: app, tool_input: { file_path: path.join(app, 'server.py') } };
+  assert.equal(hook(backend), null);
+  assert.equal(hook({ ...backend, hook_event_name: 'PostToolUse' }), null);
+  const ui = { session_id: session, cwd: app, tool_input: { file_path: path.join(app, 'src/About.svelte'), new_string: 'x' } };
+  const first = hook({ hook_event_name: 'PreToolUse', ...ui }).hookSpecificOutput.additionalContext;
+  assert.match(first, /DIS procedure for this UI task/);
+  const second = hook({ hook_event_name: 'PreToolUse', ...ui }).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(second, /DIS procedure for this UI task/);
+  assert.match(second, /DIS applies to this UI edit/);
+});
+
+test('Codex is briefed after its first UI edit', () => {
+  const app = makeApp();
+  const session = `cb${Date.now()}`;
+  const patch = { session_id: session, cwd: app, tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: src/About.svelte\n+<p>{aboutText}</p>\n*** End Patch' } };
+  const first = hook({ hook_event_name: 'PostToolUse', ...patch }, ['--agent', 'codex']);
+  assert.match(first.hookSpecificOutput.additionalContext, /DIS procedure for this UI task/);
+  assert.equal(hook({ hook_event_name: 'PostToolUse', ...patch }, ['--agent', 'codex']), null);
+});
+
+test('the always-loaded instruction stays small', () => {
+  const words = fs.readFileSync(path.join(ROOT, 'global.md'), 'utf8').split(/\s+/).length;
+  assert.ok(words < 110, `global.md has ${words} words`);
+});

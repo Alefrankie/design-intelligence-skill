@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+// DIS hook for Claude Code and Codex. One script, three moments (read from the hook input on stdin):
+//   PreToolUse  (edit of a UI file): records the file's current dis-lint findings as a baseline and, in Claude Code,
+//               reminds the agent of rules.md, direction.md and components.md.
+//   PostToolUse (same): reports only the findings the edit introduced, and records the identifiers it touched.
+//   Stop / SubagentStop: after UI edits, validates the final reply with dis-reply.mjs: every checklist entry names a
+//               rule from rules.md with a status and evidence, cited files and lines exist, nothing marked satisfied
+//               is still reported by dis-lint, runtime evidence is real or explained, and the sibling files that
+//               share components with the edit are accounted for. Blocks up to 3 times, then tells the user.
+// Applies in every project. Inside an app with .design-intelligence/direction.md it also lints, treats native files
+// under the configured UI source directory as UI and finds siblings; elsewhere it covers web UI files.
+// Pass `--agent codex` when registering for Codex: Codex edits through apply_patch and gets no PreToolUse context.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkDirection, findApp, globalClasses, lintFile, loadConfig, walk } from './dis-lint.mjs';
+import { checkReply, findSiblings, identifiers } from './dis-reply.mjs';
+
+const WEB_UI = /\.(svelte|vue|tsx|jsx|html|astro|css|scss|sass|less)$/i;
+const NATIVE_UI = /\.(rs|swift|kt|dart|xaml)$/i; // UI only under an initialized app's configured UI source dir
+const SKILL = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
+const norm = (p) => p.replace(/\\/g, '/');
+const RULES = norm(`${SKILL}/rules.md`);
+// The full procedure is injected once per session, at the first UI edit: sessions that never touch the UI never load it.
+const PROCEDURE = () => fs.readFileSync(path.join(SKILL, 'procedure.md'), 'utf8').trim();
+const MAX_BLOCKS = 3; // per batch of edits
+const MAX_TOTAL = 6; // per session, so edit-and-fail cannot loop forever
+const ALWAYS = ['Tokens, not values', 'Complete language'];
+const codex = process.argv.includes('--agent') && process.argv[process.argv.indexOf('--agent') + 1] === 'codex';
+
+let raw = '';
+for await (const c of process.stdin) raw += c;
+let input = {};
+try {
+  input = JSON.parse(raw);
+} catch {
+  process.exit(0);
+}
+const event = input.hook_event_name;
+const cwd = input.cwd ?? process.cwd();
+const stateFile = path.join(os.tmpdir(), `dis-touched-${String(input.session_id ?? 'x').replace(/[^\w-]/g, '')}.json`);
+const out = (o) => {
+  process.stdout.write(JSON.stringify(o));
+  process.exit(0);
+};
+function loadState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    if (Array.isArray(s)) return { files: s, baseline: {}, ids: [], blocks: 0, total: 0 }; // older format
+    return { files: [], baseline: {}, ids: [], blocks: 0, total: 0, ...s };
+  } catch {
+    return { files: [], baseline: {}, ids: [], blocks: 0, total: 0 };
+  }
+}
+const saveState = (s) => {
+  try {
+    fs.writeFileSync(stateFile, JSON.stringify(s));
+  } catch {}
+};
+
+/** Files a tool call writes: Claude's file_path/path, or the headers of a Codex apply_patch. */
+function editedFiles(toolInput = {}) {
+  const files = [toolInput.file_path, toolInput.path].filter((f) => typeof f === 'string');
+  for (const s of strings(toolInput)) for (const m of s.matchAll(/^\*\*\* (?:Add|Update) File: (.+)$/gm)) files.push(m[1].trim());
+  return [...new Set(files.map((f) => path.resolve(cwd, f)))];
+}
+function strings(v) {
+  if (typeof v === 'string') return [v];
+  if (Array.isArray(v)) return v.flatMap(strings);
+  if (v && typeof v === 'object') return Object.values(v).flatMap(strings);
+  return [];
+}
+/** The text an edit writes: new_string, content, MultiEdit edits, or the added lines of a patch. */
+function writtenText(toolInput = {}) {
+  const parts = [toolInput.new_string, toolInput.content, ...(toolInput.edits ?? []).map((e) => e.new_string)];
+  for (const s of strings(toolInput)) if (/^\*\*\* (?:Begin Patch|Update File|Add File)/m.test(s)) parts.push(s.split('\n').filter((l) => /^[+-](?![+-])/.test(l)).join('\n'));
+  return parts.filter((p) => typeof p === 'string').join('\n');
+}
+
+/**
+ * What the edited code belongs to, so the places that use it can be found: the file's own name (a component file,
+ * a Rust module) and the function, component or type that encloses the edited text.
+ */
+function owners(file, written) {
+  const out = [];
+  const stem = path.basename(file).replace(/\.[^.]+$/, '');
+  if (stem.length >= 4 && !/^(index|mod|lib|main|app|page|layout|style|styles|global)$/i.test(stem)) out.push(stem);
+  if (!fs.existsSync(file)) return out;
+  const text = fs.readFileSync(file, 'utf8');
+  const probe = written.split('\n').map((l) => l.replace(/^[+-]/, '').trim()).find((l) => l.length > 8);
+  const at = probe ? text.indexOf(probe) : -1;
+  if (at > 0) {
+    const defs = [...text.slice(0, at).matchAll(/\b(?:fn|struct|enum|trait|function|class|const|let)\s+([A-Za-z_]\w{3,})/g)];
+    if (defs.length) out.push(defs[defs.length - 1][1]);
+  }
+  return out;
+}
+
+/** The UI context of a file: { app } inside an initialized app, { app: null } for web UI elsewhere, null if not UI. */
+function uiContext(file) {
+  const app = findApp(file);
+  if (app) {
+    if (WEB_UI.test(file)) return { app };
+    if (NATIVE_UI.test(file)) {
+      const rel = norm(path.relative(path.join(app, loadConfig(app).src), file));
+      return rel.startsWith('..') ? null : { app };
+    }
+    return null;
+  }
+  return WEB_UI.test(file) ? { app: null } : null;
+}
+
+/** dis-lint findings of one file, each with a key that survives line shifts (rule + the line's text). */
+function lint(file, app) {
+  if (!app || !fs.existsSync(file)) return [];
+  const cfg = loadConfig(app);
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  return lintFile(file, app, cfg, globalClasses(app, cfg)).map((f) => ({ ...f, key: `${f.rule}|${(lines[f.line - 1] ?? '').trim()}` }));
+}
+const ruleOf = (f) => f.msg.match(/\(rules: ([^)]+)\)/)?.[1];
+
+if (event === 'PreToolUse' || event === 'PostToolUse') {
+  const files = editedFiles(input.tool_input).map((f) => [f, uiContext(f)]).filter(([, ctx]) => ctx);
+  if (!files.length) process.exit(0);
+  const state = loadState();
+  const apps = [...new Set(files.map(([, ctx]) => ctx.app))];
+
+  if (event === 'PreToolUse') {
+    for (const [f, ctx] of files) if (!(norm(f) in state.baseline)) state.baseline[norm(f)] = lint(f, ctx.app).map((x) => x.key);
+    if (codex) {
+      saveState(state);
+      process.exit(0); // Codex gets no PreToolUse context: it is briefed in PostToolUse instead
+    }
+    const brief = !state.briefed;
+    state.briefed = true;
+    saveState(state);
+    const where = (app) =>
+      app
+        ? `${norm(app)}/.design-intelligence/direction.md (with its confirmed preferences) and reuse what ${norm(app)}/.design-intelligence/components.md lists`
+        : 'no .design-intelligence/direction.md exists for this app yet: follow the initialization in SKILL.md before changing its look';
+    out({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        additionalContext: `${brief ? PROCEDURE() + '\n\n' : ''}DIS applies to this UI edit. Follow ${RULES} and ${apps.map(where).join('; ')}. Tokens, shared components and the translation catalog only.`,
+      },
+    });
+  }
+
+  // PostToolUse: remember the files and identifiers for the end of the turn, then report what the edit introduced.
+  for (const [f] of files) if (!state.files.includes(norm(f))) state.files.push(norm(f));
+  state.ids = [...new Set([...state.ids, ...files.flatMap(([f]) => owners(f, writtenText(input.tool_input))), ...identifiers(writtenText(input.tool_input))])].slice(0, 400);
+  state.blocks = 0; // new edits deserve a fresh check
+  state.since ??= Date.now();
+  const brief = codex && !state.briefed;
+  state.briefed = true;
+  saveState(state);
+  const added = [];
+  let older = 0;
+  for (const [f, ctx] of files) {
+    const base = new Set(state.baseline[norm(f)] ?? []);
+    for (const x of lint(f, ctx.app)) base.has(x.key) ? older++ : added.push(x);
+  }
+  const direction = apps.filter(Boolean).flatMap(checkDirection);
+  if (!added.length && !direction.length) {
+    if (brief) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: PROCEDURE() } });
+    process.exit(0);
+  }
+  const text = [...added, ...direction].map((f) => `${norm(path.basename(f.file))}:${f.line} ${f.rule}: ${f.msg}`).join('\n');
+  out({
+    hookSpecificOutput: {
+      hookEventName: 'PostToolUse',
+      additionalContext: `${brief ? PROCEDURE() + '\n\n' : ''}This edit added dis-lint findings. Fix them with a token or a component from components.md, or end the line with \`dis-lint-ignore\` and say why in the reply${older ? ` (${older} older finding(s) in the file: fix those on lines you touched)` : ''}:\n${text}`,
+    },
+  });
+}
+
+function lastAssistantText() {
+  if (input.last_assistant_message) return input.last_assistant_message;
+  if (!input.transcript_path || !fs.existsSync(input.transcript_path)) return '';
+  const lines = fs.readFileSync(input.transcript_path, 'utf8').trim().split('\n').reverse();
+  for (const l of lines) {
+    try {
+      const m = JSON.parse(l);
+      if (m.type !== 'assistant') continue;
+      const c = m.message?.content;
+      const text = Array.isArray(c) ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : String(c ?? '');
+      if (text) return text;
+    } catch {}
+  }
+  return '';
+}
+
+if (event === 'Stop' || event === 'SubagentStop') {
+  if (!fs.existsSync(stateFile)) process.exit(0);
+  const state = loadState();
+  if (!state.files.length) process.exit(0);
+  const files = state.files.filter((f) => fs.existsSync(f));
+  const apps = [...new Set(files.map((f) => findApp(f)).filter(Boolean))];
+
+  // New findings still present, and the sibling files that share identifiers with the edit.
+  const lintOpen = [];
+  for (const f of files) {
+    const base = new Set(state.baseline[f] ?? []);
+    for (const x of lint(f, findApp(f))) if (!base.has(x.key)) lintOpen.push({ ...x, rule: ruleOf(x) ?? x.rule });
+  }
+  const siblings = apps.flatMap((app) => {
+    const cfg = loadConfig(app);
+    const ui = walk(path.join(app, cfg.src)).filter((f) => uiContext(f));
+    return findSiblings(ui, files, state.ids);
+  });
+  const required = [...new Set([...ALWAYS, ...lintOpen.map((f) => f.rule).filter(Boolean)])];
+  const bases = [...new Set([cwd, ...apps, ...files.map((f) => path.dirname(f))])];
+  const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, siblings, since: state.since });
+  if (!problems.length) {
+    fs.rmSync(stateFile, { force: true });
+    process.exit(0);
+  }
+
+  const list = problems.map((p) => `- ${p}`).join('\n');
+  if (state.blocks >= MAX_BLOCKS || state.total >= MAX_TOTAL) {
+    saveState({ files: [], baseline: {}, ids: [], blocks: 0, total: state.total }); // keep the session count
+    out({ systemMessage: `DIS: the reply still fails its checklist after ${MAX_BLOCKS} attempts. Treat its claims as unverified:\n${list}` });
+  }
+  state.blocks++;
+  state.total++;
+  saveState(state);
+  const captureCmd = `Rules tagged (runtime) or (motion) in rules.md need \`node "${norm(SKILL)}/tools/dis-capture.mjs" frames --pid <pid of the app you launched> [--key "{TAB}" | --click x,y]\` (or \`shot\`) run after the edit, with its manifest cited; without it they are unverified. `;
+  const lintCmd = apps.length ? `Run \`node "${norm(SKILL)}/tools/dis-lint.mjs" --app <app> --all\` for ${apps.map(norm).join(', ')}. ` : '';
+  const sib = siblings.length ? `\nSiblings that share components or helpers with this edit (check each, then list it under "Siblings checked:" with what you found): ${siblings.map((s) => norm(path.relative(apps[0] ?? cwd, s))).join(', ')}.` : '';
+  out({
+    decision: 'block',
+    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${lintCmd}${captureCmd}End the reply with "DIS checklist:" (one "- <rule name from ${RULES}>: <satisfied|violated|not applicable|unverified>, <file:line or what was seen running | reason | missing evidence>" per affected rule, always including ${ALWAYS.join(' and ')}), ${siblings.length ? '"Siblings checked:", ' : ''}and "Runtime evidence:" (what was exercised in the running app, or "none" and why).${sib}`,
+  });
+}
+
+process.exit(0);

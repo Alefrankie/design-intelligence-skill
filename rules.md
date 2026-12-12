@@ -1,6 +1,6 @@
 # Design rules
 
-Each rule has a bold name. Use those names in the `DIS checklist:` of every reply that touches UI, and mark each affected rule as satisfied, violated, not applicable (with the reason) or unverified (with the missing evidence).
+Each rule has a bold name. Use those names in the DIS report (`### DIS — ...`) of every reply that touches UI, grouping affected rules by status (violated or unverified first under **Needs attention**, then **Satisfied**, then **Not applicable** with the reason).
 
 Some rules can only be judged in the running app, whatever it is built with. *(runtime)* rules count as satisfied only with a `tools/dis-capture.mjs` manifest captured after the edit; *(motion)* rules also need that manifest's motion verdict to be `animated`, cited in the rule's own entry. Without it they are unverified, never satisfied. Source code can show intent, not what the screen does.
 

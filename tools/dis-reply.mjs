@@ -54,10 +54,22 @@ const STATUS = [
   ['not applicable', /\b(not applicable|n\/a|no aplica)\b/i],
   ['unverified', /\b(unverified|not verified|no verificad[ao]s?|sin verificar)\b/i],
 ];
+const GROUP_STATUS = [
+  ['satisfied', /^(?:satisfied|cumplid[ao]s?)$/i],
+  ['violated', /^(?:violated|incumplid[ao]s?)$/i],
+  ['not applicable', /^(?:not applicable|n\/a|no aplica)$/i],
+  ['unverified', /^(?:unverified|no verificad[ao]s?|sin verificar)$/i],
+  [null, /^(?:needs attention|action required|requires attention|qu[eé] requiere tu atenci[oó]n|requiere atenci[oó]n|atenci[oó]n)$/i],
+];
+const CHECKLIST_START = /(?:^|\n)(?:(?:#{1,6}\s+)?(?:\*\*)?DIS\s+checklist(?:\*\*)?\s*:?|#{1,6}\s+DIS(?:\s*[—–:-][^\n]*)?|\*\*DIS\s*[—–-][^\n]*|DIS\s*[—–-][^\n]*)/i;
+const SIBLINGS_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:Siblings(?:\s+checked)?|Hermanos(?:\s+revisados)?)(?:\s*\(\d+\))?(?:\*\*)?\s*:\s*(?:\*\*)?/i;
+const RUNTIME_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:Runtime\s+evidence|Evidencia(?:\s+en\s+ejecuci[oó]n)?)(?:\*\*)?\s*:\s*(?:\*\*)?/i;
+const CHECKLIST_STOP = new RegExp(`${SIBLINGS_START.source}|${RUNTIME_START.source}`, 'i');
+const TRAILER_STOP = new RegExp(`\\n\\s*\\n|\\n(?:#{1,6}\\s+)|${CHECKLIST_START.source}|${SIBLINGS_START.source}|${RUNTIME_START.source}`, 'i');
 const NONE = /^\s*(none|nothing|no runtime|not gathered|ninguna|ninguno|nada|no se (?:pudo|recogi|ejecut)|sin evidencia)/i;
-const RUNTIME_WORDS = /\b(screenshot|capture|captura|runtime|ran the app|en la app|ventana|window|measured|medid[ao]|reproduc|dis-overlay-check|recorded|grabad)/i;
-const FILE_REF = /([\w@~./\\-]+\.[a-z0-9]{1,6}):(\d+)/gi;
-const IMAGE_REF = /([\w@~:./\\-]+\.(?:png|jpe?g|webp|gif|mp4|webm))/gi;
+const RUNTIME_WORDS = /\b(screenshot|capture|captura|runtime|ran the app|en la app|ventana|window|measured|medid[ao]|reproduc|dis-overlay-check|recorded|grabad|playwright)/i;
+const FILE_REF = /([\w@~.+\\/\\-]+\.[a-z0-9]{1,6}):(\d+)/gi;
+const IMAGE_REF = /([\w@~:.+\\/\\-]+\.(?:png|jpe?g|webp|gif|mp4|webm))/gi;
 
 /** Resolves a cited path against the places a reply may cite from; null when it does not exist. */
 function resolveCited(ref, bases) {
@@ -92,38 +104,59 @@ function section(reply, start, stop) {
 export function checkReply(reply, ctx) {
   const problems = [];
   const names = ctx.ruleNames ?? ruleNames();
-  const checklist = section(reply, /DIS checklist\s*:/i, /Runtime evidence\s*:|Siblings checked\s*:|Hermanos revisados\s*:/i);
-  const runtime = section(reply, /Runtime evidence\s*:/i, /\n\s*\n|\n(?:#|DIS checklist|Siblings checked|Hermanos revisados)/i);
-  if (checklist == null) problems.push('no "DIS checklist:" section');
-  if (runtime == null) problems.push('no "Runtime evidence:" line');
+  const checklist = section(reply, CHECKLIST_START, CHECKLIST_STOP);
+  const runtime = section(reply, RUNTIME_START, TRAILER_STOP);
+  if (checklist == null) problems.push('no DIS report section ("### DIS — ..." or "DIS checklist:")');
   if (problems.length) return problems;
 
-  const runtimeNone = NONE.test(runtime);
-  if (runtimeNone && runtime.trim().split(/\s+/).length < 5) problems.push('"Runtime evidence:" says none without saying why');
-  for (const m of runtime.matchAll(IMAGE_REF)) if (!resolveCited(m[1], ctx.bases)) problems.push(`"Runtime evidence:" cites ${m[1]}, which does not exist`);
+  // The report lists only what fails; "Runtime evidence:" is optional and, when absent, means none was gathered.
+  const runtimeNone = runtime == null || NONE.test(runtime);
+  if (runtime != null && runtimeNone && runtime.trim().split(/\s+/).length < 5) problems.push('"Runtime evidence:" says none without saying why');
+  for (const m of (runtime ?? '').matchAll(IMAGE_REF)) if (!resolveCited(m[1], ctx.bases)) problems.push(`"Runtime evidence:" cites ${m[1]}, which does not exist`);
   const tags = ctx.ruleTags ?? ruleTags();
   const cited = manifestsIn(reply, ctx.bases, ctx.since);
   for (const c of cited) if (c.problem) problems.push(c.problem);
   const validAll = cited.filter((c) => !c.problem);
 
-  const entries = checklist.split('\n').map((l) => l.trim()).filter((l) => /^[-*•]\s+/.test(l)).map((l) => l.replace(/^[-*•]\s+/, ''));
-  if (!entries.length) problems.push('the checklist has no entries; list each affected rule as "- <rule name>: <status>, <evidence or reason>"');
+  const entries = [];
+  let groupStatus = null;
+  for (const rawLine of checklist.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^[-*•]\s+/.test(line)) {
+      entries.push({ text: line.replace(/^[-*•]\s+/, ''), groupStatus });
+      continue;
+    }
+    const heading = line.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, '').replace(/\(\d+\)/g, '').replace(/:$/, '').trim();
+    const matchedGroup = GROUP_STATUS.find(([, re]) => re.test(heading));
+    if (matchedGroup) groupStatus = matchedGroup[0];
+  }
   const listed = new Map();
-  for (const e of entries) {
-    const plain = e.replace(/\*\*/g, '');
+  for (const { text: e, groupStatus: inherited } of entries) {
+    const plain = e.replace(/\*\*/g, '').replace(/^[✓✗?!—–-]\s+/, '');
     const rule = names.filter((n) => plain.toLowerCase().startsWith(n.toLowerCase())).sort((a, b) => b.length - a.length)[0];
     if (!rule) {
       problems.push(`"${plain.slice(0, 50)}" does not start with a rule name from rules.md`);
       continue;
     }
     const body = plain.slice(rule.length).replace(/^[\s.:—–-]+/, '');
-    const status = STATUS.find(([, re]) => re.test(body.slice(0, 40)))?.[0];
+    const explicit = STATUS.find(([, re]) => new RegExp(`^\\(?\\s*${re.source}\\s*\\)?(?:[\\s,.:;—–-]|$)`, 'i').test(body))?.[0];
+    const loose = inherited ? null : STATUS.find(([, re]) => re.test(body.slice(0, 45)))?.[0];
+    const inlineStatus = explicit ?? loose;
+    const status = inlineStatus ?? inherited;
     if (!status) {
       problems.push(`${rule}: no status (satisfied, violated, not applicable or unverified)`);
       continue;
     }
     listed.set(rule, status);
-    const detail = body.replace(STATUS.find(([s]) => s === status)[1], '').replace(/^[\s,.:;—–-]+/, '');
+    const statusRe = inlineStatus ? STATUS.find(([s]) => s === inlineStatus)[1] : null;
+    const detail = (
+      explicit
+        ? body.replace(new RegExp(`^\\(?\\s*${statusRe.source}\\s*\\)?`, 'i'), '')
+        : loose
+          ? body.replace(statusRe, '')
+          : body
+    ).replace(/^[\s,.:;—–-]+/, '');
     if (detail.split(/\s+/).filter(Boolean).length < 3) {
       problems.push(`${rule}: ${status} needs ${status === 'satisfied' ? 'the evidence' : status === 'not applicable' ? 'the reason' : 'what is missing'}`);
       continue;
@@ -157,17 +190,9 @@ export function checkReply(reply, ctx) {
     }
   }
 
-  for (const r of ctx.required ?? []) if (!listed.has(r)) problems.push(`missing "${r}" in the checklist`);
+  for (const r of ctx.required ?? []) if (!listed.has(r)) problems.push(`missing "${r}" under Needs attention`);
   for (const f of ctx.lintOpen ?? []) {
     if (listed.get(f.rule) === 'satisfied') problems.push(`${f.rule}: marked satisfied, but dis-lint still reports ${norm(path.basename(f.file))}:${f.line}`);
-  }
-
-  if (ctx.siblings?.length) {
-    const sib = section(reply, /(?:Siblings checked|Hermanos revisados)\s*:/i, /\n\s*\n|\n(?:#|DIS checklist|Runtime evidence)/i);
-    const text = (sib ?? '').toLowerCase();
-    const missed = ctx.siblings.filter((s) => !text.includes(path.basename(s).toLowerCase()));
-    if (sib == null) problems.push('no "Siblings checked:" line');
-    else if (missed.length) problems.push(`"Siblings checked:" does not account for ${missed.map((s) => path.basename(s)).join(', ')}`);
   }
   return problems;
 }

@@ -209,7 +209,8 @@ if (event === 'Stop' || event === 'SubagentStop') {
     const ui = walk(path.join(app, cfg.src)).filter((f) => uiContext(f));
     return findSiblings(ui, files, state.ids);
   });
-  const required = [...new Set([...ALWAYS, ...lintOpen.map((f) => f.rule).filter(Boolean)])];
+  // Only failing rules are reported, so only rules dis-lint still flags must appear.
+  const required = [...new Set(lintOpen.map((f) => f.rule).filter(Boolean))];
   const bases = [...new Set([cwd, ...apps, ...files.map((f) => path.dirname(f))])];
   const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, siblings, since: state.since });
   if (!problems.length) {
@@ -231,10 +232,10 @@ if (event === 'Stop' || event === 'SubagentStop') {
     darwin: `Rules tagged (runtime) in rules.md need \`${capture} shot --pid <pid of the app you launched>\` run after the edit, with its manifest cited; (motion) rules cannot be captured on macOS and stay unverified. `,
   }[process.platform] ?? 'Runtime capture is not available on this platform: report rules tagged (runtime) or (motion) as unverified. ';
   const lintCmd = apps.length ? `Run \`node "${norm(SKILL)}/tools/dis-lint.mjs" --app <app> --all\` for ${apps.map(norm).join(', ')}. ` : '';
-  const sib = siblings.length ? `\nSiblings that share components or helpers with this edit (check each, then list it under "Siblings checked:" with what you found): ${siblings.map((s) => norm(path.relative(apps[0] ?? cwd, s))).join(', ')}.` : '';
+  const sib = siblings.length ? `\nSiblings that share components or helpers with this edit (check each; report one only if it now fails a rule, under Needs attention): ${siblings.map((s) => norm(path.relative(apps[0] ?? cwd, s))).join(', ')}.` : '';
   out({
     decision: 'block',
-    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${lintCmd}${captureCmd}End the reply with "DIS checklist:" (one "- <rule name from ${RULES}>: <satisfied|violated|not applicable|unverified>, <file:line or what was seen running | reason | missing evidence>" per affected rule, always including ${ALWAYS.join(' and ')}), ${siblings.length ? '"Siblings checked:", ' : ''}and "Runtime evidence:" (what was exercised in the running app, or "none" and why).${sib}`,
+    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${lintCmd}${captureCmd}End the reply with a short DIS report that lists only what fails: "### DIS — <N failing | All good> · <Action required | No action needed>", then under "**Needs attention**" each violated or unverified rule from ${RULES} as "- **<rule name> (<violated|unverified>):** <brief finding> → <next step> (<file:line or capture>)". Do not list satisfied or not-applicable rules, nor siblings that passed.${sib}`,
   });
 }
 

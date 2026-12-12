@@ -108,13 +108,21 @@ components: components.md
 
 From then on, every reply that changes or evaluates the UI ends with a report like this:
 
-```text
-DIS checklist:
-- Tokens, not values: satisfied, composer.rs:120 uses theme::accent and motion::ENTER.
-- Anchored input: unverified, no capture tool in this session; the short-window steps were not run.
-- Reduced motion: not applicable, no motion changed.
-Siblings checked: chrome.rs and selector_panel.rs use the same send button; both still render it unchanged.
-Runtime evidence: screenshot of the composer at 900x600 after sending; or "none gathered" and why.
+```markdown
+### DIS — 2 ok · 1 unverified · Action required
+
+**Needs attention**
+- **Anchored input (unverified):** short-window steps were not run because no capture tool was available → *run `dis-capture` or accept unverified*.
+
+**Satisfied (2)**
+- **Tokens, not values:** uses `theme::accent` and `motion::ENTER` (`composer.rs:120`).
+- **Complete language:** all new labels come from the translation catalog (`composer.rs:134`).
+
+**Not applicable (1)**
+- **Reduced motion:** no motion changed.
+
+**Siblings checked (2):** unchanged after the edit — `chrome.rs`, `selector_panel.rs`.
+**Runtime evidence:** screenshot of the composer at 900x600 after sending; or "none gathered" and why.
 ```
 
 ## Tools

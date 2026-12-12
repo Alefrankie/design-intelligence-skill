@@ -63,9 +63,56 @@ test('a complete, verifiable checklist passes', () => {
   assert.deepEqual(problems, []);
 });
 
-test('headings alone do not pass', () => {
+test('grouped inverted-pyramid DIS report passes in English and Spanish and enforces evidence', () => {
+  const app = makeApp();
+  fs.writeFileSync(path.join(app, 'src/+layout.svelte'), '<slot />\n<style>\n  div { color: var(--accent); }\n</style>\n');
+  const en = `Done.
+
+### DIS — 1 ok · 1 unverified · Action required
+
+**Needs attention**
+- **Same component, same look (unverified):** no capture tool in this session to compare screens → *run dis-capture or accept unverified*.
+
+**Satisfied (1)**
+- **Tokens, not values:** colour comes from \`var(--accent)\` (\`+layout.svelte:3\`).
+
+**Not applicable (1)**
+- **Complete language:** the edit adds no visible text.
+
+**Siblings checked (2):** both render PrimaryButton unchanged — \`Checkout.svelte\`, \`Signup.svelte\`.
+**Runtime evidence:** none gathered, there is no way to run the app in this environment.`;
+  assert.deepEqual(checkReply(en, { bases: [app, path.join(app, 'src')], required: ['Tokens, not values', 'Complete language'], siblings: [path.join(app, 'src/Checkout.svelte'), path.join(app, 'src/Signup.svelte')] }), []);
+
+  const es = `Listo.
+
+### DIS — Todo bien (2/2) · Sin acciones pendientes
+
+**Cumplidas (2)**
+- **Tokens, not values:** solo usa tokens de color (\`PrimaryButton.svelte:3\`).
+- **Complete language:** textos tomados del catálogo de traducciones (\`PrimaryButton.svelte:1\`).
+
+**Hermanos revisados (2):** sin regresiones en móvil ni desktop — \`Checkout.svelte\`, \`Signup.svelte\`.
+**Evidencia:** ninguna recogida, no hay forma de ejecutar la app en este entorno.`;
+  assert.deepEqual(checkReply(es, { bases: [app, path.join(app, 'src')], required: ['Tokens, not values', 'Complete language'], siblings: [path.join(app, 'src/Checkout.svelte'), path.join(app, 'src/Signup.svelte')] }), []);
+
+  // Needs attention still requires an inline status, and Satisfied still requires verifiable evidence.
+  const bad = `### DIS — 1 ok · 1 sin verificar · Acción requerida
+
+**Qué requiere tu atención**
+- **Grouped peers:** falta revisar esto en móvil.
+
+**Cumplidas (1)**
+- **Tokens, not values:** todo usa tokens correctamente.
+
+**Evidencia:** ninguna recogida, no se pudo abrir la app en este entorno.`;
+  const p = checkReply(bad, { bases: [app] });
+  assert.ok(p.some((x) => /Grouped peers: no status/.test(x)));
+  assert.ok(p.some((x) => /Tokens, not values: satisfied without verifiable evidence/.test(x)));
+});
+
+test('a failures-only report passes; a rule dis-lint still flags must be listed', () => {
+  assert.deepEqual(checkReply('### DIS — All good · No action needed', { bases: [], siblings: ['x/Checkout.svelte'] }), []);
   const p = checkReply('DIS checklist: all good\nRuntime evidence: none', { bases: [], required: ['Tokens, not values'] });
-  assert.ok(p.some((x) => /no entries/.test(x)));
   assert.ok(p.some((x) => /without saying why/.test(x)));
   assert.ok(p.some((x) => /missing "Tokens, not values"/.test(x)));
 });
@@ -109,8 +156,9 @@ test('siblings are the untouched files that share what the edit used', () => {
   const ui = ['PrimaryButton.svelte', 'Checkout.svelte', 'Signup.svelte', 'About.svelte'].map((f) => path.join(app, 'src', f));
   const sib = findSiblings(ui, [ui[0]], ['PrimaryButton']).map((f) => path.basename(f)).sort();
   assert.deepEqual(sib, ['Checkout.svelte', 'Signup.svelte']);
+  // Passing siblings are not reported, so leaving one out is fine.
   const p = checkReply(GOOD('src/PrimaryButton.svelte').replace(' and Signup.svelte', ''), { bases: [app], siblings: ui.slice(1, 3) });
-  assert.ok(p.some((x) => /does not account for Signup\.svelte/.test(x)));
+  assert.deepEqual(p, []);
 });
 
 test('hook: reports only findings the edit added, then validates the reply and finds siblings', () => {

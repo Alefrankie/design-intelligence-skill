@@ -114,7 +114,26 @@ test('a failures-only report passes; a rule dis-lint still flags must be listed'
   assert.deepEqual(checkReply('### DIS — All good · No action needed', { bases: [], siblings: ['x/Checkout.svelte'] }), []);
   const p = checkReply('DIS checklist: all good\nRuntime evidence: none', { bases: [], required: ['Tokens, not values'] });
   assert.ok(p.some((x) => /without saying why/.test(x)));
-  assert.ok(p.some((x) => /missing "Tokens, not values"/.test(x)));
+  assert.ok(p.some((x) => /still reports "Tokens, not values": fix it/.test(x)));
+});
+
+test('a Fixed group passes in English and Spanish; a fix needs file:line or a capture', () => {
+  const app = makeApp();
+  const en = `### DIS — 1 fixed · No action needed
+
+**Fixed**
+- **Tokens, not values (fixed):** a literal colour became theme accent (src/PrimaryButton.svelte:1).`;
+  assert.deepEqual(checkReply(en, { bases: [app] }), []);
+  const es = `### DIS — 1 corregido · Sin acciones pendientes
+
+**Corregido**
+- **Complete language:** el tooltip estaba fijo en el código; ahora sale del catálogo (src/PrimaryButton.svelte:1).`;
+  assert.deepEqual(checkReply(es, { bases: [app] }), []);
+  const bare = checkReply('### DIS — 1 fixed\n\n**Fixed**\n- **Tokens, not values (fixed):** colours now use the theme tokens.', { bases: [app] });
+  assert.ok(bare.some((x) => /fixed needs the file:line/.test(x)));
+  // A rule dis-lint still flags cannot be reported as fixed.
+  const lie = checkReply(en, { bases: [app], lintOpen: [{ rule: 'Tokens, not values', file: path.join(app, 'src/PrimaryButton.svelte'), line: 1 }] });
+  assert.ok(lie.some((x) => /marked fixed, but dis-lint still reports/.test(x)));
 });
 
 test('satisfied needs evidence, and cited files and lines must exist', () => {
@@ -184,7 +203,9 @@ test('hook: reports only findings the edit added, then validates the reply and f
 
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('#ff0000', 'var(--accent)'));
   const ok = hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: GOOD('src/PrimaryButton.svelte') });
-  assert.equal(ok, null);
+  assert.match(ok.reason, /no "User visit:" line/);
+  const visited = `${GOOD('src/PrimaryButton.svelte')}\n\n**User visit:** Rosa, 61, wanted to pay from her phone; she found the button and paid at the first try.`;
+  assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: visited }), null);
 });
 
 test('hook: gives up after three blocks and tells the user', () => {
@@ -433,4 +454,25 @@ test('installer: says so when no agent is installed', () => {
   const r = installer(home);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /No agent configuration found/);
+});
+
+test('a user simulation only runs against this machine', async () => {
+  const { isLocal, simulation } = await import('../tools/dis-persona.mjs');
+  for (const base of ['http://localhost:5199', 'http://127.0.0.1:3000', 'http://app.localhost', 'http://[::1]:80']) assert.ok(isLocal(base), base);
+  for (const base of ['https://example.com', 'http://localhost.example.com', 'http://127.example.com', 'http://192.168.1.5']) assert.ok(!isLocal(base), base);
+  assert.throws(() => simulation({ app: '.', base: 'https://example.com', dir: '.' }), /not a local test instance/);
+});
+
+test('the simulation guide points at files that exist', () => {
+  const guide = fs.readFileSync(path.join(ROOT, 'simulation.md'), 'utf8');
+  for (const [, link] of guide.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) assert.ok(fs.existsSync(path.join(ROOT, link)), link);
+});
+
+test('reply: a user visit says who, what they wanted and what happened', () => {
+  const ctx = { bases: ['.'], visit: true };
+  const report = '### DIS — All good · No action needed\n\n';
+  assert.match(checkReply(report, ctx).join(), /no "User visit:"/);
+  assert.match(checkReply(`${report}**User visit:** done, fine.`, ctx).join(), /must say who/);
+  assert.deepEqual(checkReply(`${report}**Visita de usuario:** Luis, con prisa, quería guardar un plato desde el móvil; lo guardó y seguía ahí al volver.`, ctx), []);
+  assert.deepEqual(checkReply(report, { bases: ['.'] }), []);
 });

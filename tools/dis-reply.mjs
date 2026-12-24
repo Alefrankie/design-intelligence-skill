@@ -49,12 +49,14 @@ function manifestsIn(text, bases, since) {
 }
 
 const STATUS = [
+  ['fixed', /\b(fixed|corregid[ao]s?|arreglad[ao]s?)\b/i],
   ['satisfied', /\b(satisfied|met|cumplid[ao]s?)\b/i],
   ['violated', /\b(violated|not met|incumplid[ao]s?)\b/i],
   ['not applicable', /\b(not applicable|n\/a|no aplica)\b/i],
   ['unverified', /\b(unverified|not verified|no verificad[ao]s?|sin verificar)\b/i],
 ];
 const GROUP_STATUS = [
+  ['fixed', /^(?:fixed|corregid[ao]s?|arreglad[ao]s?|lo que se corrigi[oó]|lo que corregí)$/i],
   ['satisfied', /^(?:satisfied|cumplid[ao]s?)$/i],
   ['violated', /^(?:violated|incumplid[ao]s?)$/i],
   ['not applicable', /^(?:not applicable|n\/a|no aplica)$/i],
@@ -64,8 +66,9 @@ const GROUP_STATUS = [
 const CHECKLIST_START = /(?:^|\n)(?:(?:#{1,6}\s+)?(?:\*\*)?DIS\s+checklist(?:\*\*)?\s*:?|#{1,6}\s+DIS(?:\s*[—–:-][^\n]*)?|\*\*DIS\s*[—–-][^\n]*|DIS\s*[—–-][^\n]*)/i;
 const SIBLINGS_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:Siblings(?:\s+checked)?|Hermanos(?:\s+revisados)?)(?:\s*\(\d+\))?(?:\*\*)?\s*:\s*(?:\*\*)?/i;
 const RUNTIME_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:Runtime\s+evidence|Evidencia(?:\s+en\s+ejecuci[oó]n)?)(?:\*\*)?\s*:\s*(?:\*\*)?/i;
-const CHECKLIST_STOP = new RegExp(`${SIBLINGS_START.source}|${RUNTIME_START.source}`, 'i');
-const TRAILER_STOP = new RegExp(`\\n\\s*\\n|\\n(?:#{1,6}\\s+)|${CHECKLIST_START.source}|${SIBLINGS_START.source}|${RUNTIME_START.source}`, 'i');
+const VISIT_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:User\s+visit|Visita(?:\s+de\s+usuario)?|Usuario\s+simulado)(?:\*\*)?\s*:\s*(?:\*\*)?/i;
+const CHECKLIST_STOP = new RegExp(`${SIBLINGS_START.source}|${RUNTIME_START.source}|${VISIT_START.source}`, 'i');
+const TRAILER_STOP = new RegExp(`\\n\\s*\\n|\\n(?:#{1,6}\\s+)|${CHECKLIST_START.source}|${SIBLINGS_START.source}|${RUNTIME_START.source}|${VISIT_START.source}`, 'i');
 const NONE = /^\s*(none|nothing|no runtime|not gathered|ninguna|ninguno|nada|no se (?:pudo|recogi|ejecut)|sin evidencia)/i;
 const RUNTIME_WORDS = /\b(screenshot|capture|captura|runtime|ran the app|en la app|ventana|window|measured|medid[ao]|reproduc|dis-overlay-check|recorded|grabad|playwright)/i;
 const FILE_REF = /([\w@~.+\\/\\-]+\.[a-z0-9]{1,6}):(\d+)/gi;
@@ -99,6 +102,7 @@ function section(reply, start, stop) {
  * Returns the problems with a reply; empty when it passes.
  * ctx: { files: touched UI files, bases: dirs to resolve cited paths, required: rule names that must be listed,
  *        lintOpen: [{ rule, file, line }] new findings still present, siblings: [file paths],
+ *        visit: whether the reply must say what a simulated user did with the change,
  *        since: ms timestamp of the first UI edit (cited capture manifests must be newer) }
  */
 export function checkReply(reply, ctx) {
@@ -108,6 +112,14 @@ export function checkReply(reply, ctx) {
   const runtime = section(reply, RUNTIME_START, TRAILER_STOP);
   if (checklist == null) problems.push('no DIS report section ("### DIS — ..." or "DIS checklist:")');
   if (problems.length) return problems;
+
+  if (ctx.visit) {
+    // Who, what they wanted and what happened; or why nobody could use it. Shorter than this says none of it.
+    const visit = section(reply, VISIT_START, TRAILER_STOP);
+    if (visit == null) problems.push('no "User visit:" line: use the change in the running app as one of its users (simulation.md, "A visit after every change") and say who, what they wanted and what happened');
+    else if (visit.trim().split(/\s+/).length < 8) problems.push('"User visit:" must say who, what they wanted and what happened, or why the app could not be used');
+    for (const m of (visit ?? '').matchAll(IMAGE_REF)) if (!resolveCited(m[1], ctx.bases)) problems.push(`"User visit:" cites ${m[1]}, which does not exist`);
+  }
 
   // The report lists only what fails; "Runtime evidence:" is optional and, when absent, means none was gathered.
   const runtimeNone = runtime == null || NONE.test(runtime);
@@ -145,7 +157,7 @@ export function checkReply(reply, ctx) {
     const inlineStatus = explicit ?? loose;
     const status = inlineStatus ?? inherited;
     if (!status) {
-      problems.push(`${rule}: no status (satisfied, violated, not applicable or unverified)`);
+      problems.push(`${rule}: no status (fixed, violated, unverified, satisfied or not applicable)`);
       continue;
     }
     listed.set(rule, status);
@@ -166,6 +178,12 @@ export function checkReply(reply, ctx) {
       const hit = resolveCited(file, ctx.bases);
       if (!hit) problems.push(`${rule}: cites ${file}:${line}, which does not exist`);
       else if (fs.statSync(hit).isFile() && Number(line) > fs.readFileSync(hit, 'utf8').split('\n').length) problems.push(`${rule}: cites ${file}:${line}, past the end of the file`);
+    }
+    if (status === 'fixed') {
+      // A fix is a claim about the code or the screen: it must point at where it happened.
+      const own = manifestsIn(detail, ctx.bases, ctx.since).filter((c) => !c.problem);
+      if (!refs.length && !own.length) problems.push(`${rule}: fixed needs the file:line or the capture that shows the fix`);
+      continue;
     }
     const tag = tags.get(rule);
     if (status === 'satisfied' && tag) {
@@ -190,9 +208,11 @@ export function checkReply(reply, ctx) {
     }
   }
 
-  for (const r of ctx.required ?? []) if (!listed.has(r)) problems.push(`missing "${r}" under Needs attention`);
+  // Findings dis-lint still reports should have been fixed; listing one is accepted only as open, with the reason.
+  for (const r of ctx.required ?? []) if (!listed.has(r)) problems.push(`dis-lint still reports "${r}": fix it before replying, or list it under Needs attention with why it cannot be fixed`);
   for (const f of ctx.lintOpen ?? []) {
-    if (listed.get(f.rule) === 'satisfied') problems.push(`${f.rule}: marked satisfied, but dis-lint still reports ${norm(path.basename(f.file))}:${f.line}`);
+    const s = listed.get(f.rule);
+    if (s === 'satisfied' || s === 'fixed') problems.push(`${f.rule}: marked ${s}, but dis-lint still reports ${norm(path.basename(f.file))}:${f.line}`);
   }
   return problems;
 }

@@ -212,7 +212,7 @@ if (event === 'Stop' || event === 'SubagentStop') {
   // Only failing rules are reported, so only rules dis-lint still flags must appear.
   const required = [...new Set(lintOpen.map((f) => f.rule).filter(Boolean))];
   const bases = [...new Set([cwd, ...apps, ...files.map((f) => path.dirname(f))])];
-  const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, siblings, since: state.since });
+  const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, siblings, visit: true, since: state.since });
   if (!problems.length) {
     fs.rmSync(stateFile, { force: true });
     process.exit(0);
@@ -235,7 +235,7 @@ if (event === 'Stop' || event === 'SubagentStop') {
   const sib = siblings.length ? `\nSiblings that share components or helpers with this edit (check each; report one only if it now fails a rule, under Needs attention): ${siblings.map((s) => norm(path.relative(apps[0] ?? cwd, s))).join(', ')}.` : '';
   out({
     decision: 'block',
-    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${lintCmd}${captureCmd}End the reply with a short DIS report that lists only what fails: "### DIS — <N failing | All good> · <Action required | No action needed>", then under "**Needs attention**" each violated or unverified rule from ${RULES} as "- **<rule name> (<violated|unverified>):** <brief finding> → <next step> (<file:line or capture>)". Do not list satisfied or not-applicable rules, nor siblings that passed.${sib}`,
+    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${lintCmd}${captureCmd}Before replying, fix every violation you can and run the checks you can run yourself (dis-lint, a test instance with dis-capture); do not leave the user a step you could take. Then end the reply with a short DIS report: "### DIS — <N fixed · M open | All good> · <Action required | No action needed>", then under "**Fixed**" each rule from ${RULES} you corrected as "- **<rule name> (fixed):** <what was wrong and what changed> (<file:line or capture>)", then under "**Needs attention**" only what you could not close as "- **<rule name> (<violated|unverified>):** <finding and why you could not fix or verify it> → <next step> (<file:line or capture>)". Do not list satisfied or not-applicable rules, nor siblings that passed. Finish with "**User visit:** <who, what they wanted, what happened in the running app>", or why it could not be run.${sib}`,
   });
 }
 

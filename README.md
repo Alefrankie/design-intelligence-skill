@@ -106,20 +106,17 @@ components: components.md
 ---
 ```
 
-From then on, every reply that changes or evaluates the UI ends with a report like this:
+From then on, the agent fixes what DIS finds before it replies, and every reply that changes or evaluates the UI ends with a report of what it fixed and of anything it could not close itself:
 
 ```markdown
-### DIS — 2 ok · 1 unverified · Action required
+### DIS — 2 fixed · 1 open · Action required
+
+**Fixed**
+- **Tokens, not values (fixed):** the send button used a literal amber; it now uses `theme::accent` (`composer.rs:120`).
+- **Complete language (fixed):** the new tooltip was hard-coded; it now comes from the translation catalog (`composer.rs:134`).
 
 **Needs attention**
-- **Anchored input (unverified):** short-window steps were not run because no capture tool was available → *run `dis-capture` or accept unverified*.
-
-**Satisfied (2)**
-- **Tokens, not values:** uses `theme::accent` and `motion::ENTER` (`composer.rs:120`).
-- **Complete language:** all new labels come from the translation catalog (`composer.rs:134`).
-
-**Not applicable (1)**
-- **Reduced motion:** no motion changed.
+- **Anchored input (unverified):** the short-window steps need a phone build, which cannot run on this machine → *run them on a device*.
 
 **Siblings checked (2):** unchanged after the edit — `chrome.rs`, `selector_panel.rs`.
 **Runtime evidence:** screenshot of the composer at 900x600 after sending; or "none gathered" and why.
@@ -158,6 +155,10 @@ Configure it in `<app>/.design-intelligence/lint.json` (every key optional):
 
 A line ending in `dis-lint-ignore` is skipped.
 
+## User simulation
+
+Ask your agent something like *"simulate several users of this app and tell me what annoys them"*. It follows [`simulation.md`](simulation.md): it invents six to ten people from the app's audience, uses a test copy of the app as each of them in a real browser, and writes a report with what happened, screenshots, measurements and who would come back. After you change something, ask it to repeat the simulation to compare. You do not have to ask for the small version: after every UI change, DIS uses the result once as one of the app's users, and the report says what happened to them (`User visit`). It needs Playwright in the app.
+
 ## Tests
 
 ```sh
@@ -170,11 +171,13 @@ powershell -File tests/capture-scenarios.ps1  # live window capture scenarios (W
 ```text
 SKILL.md        workflow: when DIS applies, initialization, report format, tools
 rules.md        the design rules checklist
+simulation.md   how to simulate users of an app and report why they would leave
 procedure.md    injected by the hook at the first UI edit of a session
 global.md       the always-loaded trigger written into agent instructions
 install.sh      installer for macOS / Linux (wraps tools/install.mjs)
 install.ps1     installer for Windows (wraps tools/install.mjs)
-tools/          installer, hook, linter, capture (capture-win.ps1, capture-mac.js) and reply checks
+tools/          installer, hook, linter, capture (capture-win.ps1, capture-mac.js), simulation helpers and reply checks
+templates/      report of a user simulation
 tests/          node:test suite and capture scenarios
 ```
 

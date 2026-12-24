@@ -1,6 +1,6 @@
 ---
 name: design-intelligence-skill
-description: Always-on design rules for any change to user interface code or visible text, on any platform, and for any design question, proposal or review. Use it before editing components, views, styles, layout, theme, icons, motion or translation catalogs, even when the user does not mention design.
+description: Always-on design rules for any change to user interface code or visible text, on any platform, and for any design question, proposal or review. Use it before editing components, views, styles, layout, theme, icons, motion or translation catalogs, even when the user does not mention design. Also use it to simulate realistic users of an app and report what annoys them or makes them leave.
 ---
 
 # Design Intelligence (DIS)
@@ -21,7 +21,9 @@ Only [global.md](global.md), a trigger of about 90 words, is loaded in every ses
 4. **Implement.** Take colour, type, spacing, radius, motion and copy from the project's tokens and translation catalog, never literals. Reuse or extend the components in `components.md` instead of making local copies, and update `components.md` in the same change when a component is validated or removed.
 5. **Record preferences.** When the user states a preference or corrects a design, add it to the confirmed preferences section of `direction.md` in the same turn, not to an agent's memory.
 6. **Verify.** Run `dis-lint` when the app has `.design-intelligence/` (see [Tools](#tools)): add no new findings and fix the ones on lines you touched. Launch the app (a test instance, not the user's working window) and run `tools/dis-capture.mjs` for every rule tagged *(runtime)* or *(motion)* that the change affects: `frames --key`/`--click` for transitions, focus and overlays, `frames --focus` for stability, `shot` to compare with a board. Exercise each state change in both directions per [Verification](rules.md#verification). Without a capture those rules are unverified.
-7. **Report.** End the reply with the [checklist](#report).
+7. **Use it as a user.** After every UI change, without being asked, one invented user of the app tries to reach their goal through the changed screen, in the running test instance: [A visit after every change](simulation.md#a-visit-after-every-change). Fix what stops or annoys them.
+8. **Fix before reporting.** Every rule you find violated within the scope, on lines you touched or on siblings your change made fail, you fix in the same turn, then re-run the check that found it. Every rule left unverified that you can verify yourself (launch a test instance, run `dis-capture`, run `dis-lint`), you verify. Do not hand the user a next step you could take; a rule stays open only when fixing or verifying it needs something you do not have (a decision that changes the agreed direction, a credential, hardware, a platform without capture).
+9. **Report.** End the reply with the [checklist](#report).
 
 ## Initialization
 
@@ -53,18 +55,35 @@ For runtime verification, identify the process and window of the intended build 
 
 ## Report
 
-Every reply that changes or evaluates UI ends with a short DIS report that lists only what fails — violated and unverified rules. Satisfied and not-applicable rules, and siblings that passed, are left out:
+Every reply that changes or evaluates UI ends with a short DIS report of what DIS fixed and of what is still open. Satisfied and not-applicable rules, and siblings that passed, are left out:
 
 ```markdown
-### DIS — 1 failing · Action required
+### DIS — 2 fixed · 1 open · Action required
+
+**Fixed**
+- **Actionable errors (fixed):** the error block showed the raw I/O message; it now shows a plain title and Retry, with the detail behind Copy (src/ArtifactsPanel.svelte:91).
+- **Keyboard reach (fixed):** the collapsed tab took no focus; it is now a tab stop with a visible amber ring, checked with Tab (dis-capture-2026-01-31.json).
 
 **Needs attention**
-- **Anchored input (unverified):** short-window steps were not run because no capture tool was available → *run `dis-capture` or accept unverified*.
+- **Anchored input (unverified):** the short-window steps need a phone build and none can run on this machine → *run them on a device* (src/Composer.svelte:40).
+
+**User visit:** Rosa, 61, large text, wanted to retry a failed upload from her phone. She found Retry at the first look and it worked; before the fix she read an error code and left.
 ```
 
-When nothing fails, the report is the single line `### DIS — All good · No action needed`. Write it in the conversation's language (for example `Qué requiere tu atención`, `Incumplida`, `Sin verificar`, `Todo bien · Sin acciones pendientes` in Spanish), keeping the exact rule names from `rules.md`. Each entry names its status and a concrete next step in one short sentence, with the `file:line` or capture reference at the end in parentheses. Still check every rule and every sibling that shares the changed component, token or helper (the hook names them); report a sibling only when it now fails a rule. Loading the context does not establish compliance, and a passing build or lint does not verify behaviour: anything not exercised that a rule needs is unverified and goes in the report. For reviews and advice, report findings within the requested scope and summarize material violations and unverified checks.
+**Fixed** lists every finding DIS corrected in this turn, each with what was wrong, what changed and the `file:line` or capture that shows it. **Needs attention** holds only what DIS could not close itself, and says why (see step 8 of the workflow); never a step DIS could have taken. When nothing was fixed and nothing is open, the report is the single line `### DIS — All good · No action needed`; when everything found was fixed, it is `### DIS — N fixed · No action needed` followed by the **Fixed** list. Write it in the conversation's language (for example `Corregido`, `Qué requiere tu atención`, `Incumplida`, `Sin verificar`, `Todo bien · Sin acciones pendientes` in Spanish), keeping the exact rule names from `rules.md`. Each entry is one short sentence with the `file:line` or capture reference at the end in parentheses. Still check every rule and every sibling that shares the changed component, token or helper (the hook names them); report a sibling only when it now fails a rule. Loading the context does not establish compliance, and a passing build or lint does not verify behaviour: anything not exercised that a rule needs is unverified and goes in the report. For reviews and advice, report findings within the requested scope and summarize material violations and unverified checks.
 
 The hook checks this mechanically (see [Tools](#tools)); it cannot see whether a cited line really does what the entry says, so cite precisely.
+
+## User simulation
+
+DIS always behaves as a user of the app, at two sizes:
+
+- **A visit**, after every UI change: one person, one goal, the changed screen and the way to it. It is part of [the workflow](#workflow) and goes in the report as `**User visit:**`.
+- **A full simulation**, when it is asked for or when a main flow is reviewed or redesigned, as described next.
+
+When the user asks to simulate users, or asks what annoys people, why they leave or whether the app feels welcoming, follow [simulation.md](simulation.md): six to ten invented people use a test copy of the app with a real browser, each with a goal, and the report says what happened to them, with screenshots, measurements and who would come back. After the changes, the same people repeat the visit. A simulation is a review: it changes no UI by itself, and its findings do not replace the rules.
+
+Cover **every kind of account** the app has, not only the most common one: a business account has its own goals, its own first day and its own reasons to leave.
 
 ## Impeccable
 
@@ -78,6 +97,7 @@ Automated checks are adapters with limited coverage; their absence never disable
 - **`tools/dis-hook.mjs`** runs as a Claude Code and Codex hook in every project. Before a UI edit it records the file's dis-lint findings as a baseline (and, in Claude Code, reminds the agent of rules.md, direction.md and components.md); after the edit it reports only the findings the edit added. When the turn ends after UI edits it validates the reply with `tools/dis-reply.mjs`: every checklist entry starts with a rule name from rules.md and has a status plus evidence, reason or missing evidence; cited `file:line` references and screenshots exist; no rule that dis-lint still reports for the edit is marked satisfied; a satisfied entry backed only by runtime claims needs real runtime evidence; and every rule dis-lint still reports for the edit is listed as failing. Sibling files (untouched UI files that share the edited component, function or identifiers) are named to the agent to check, but appear in the report only when they fail. It blocks up to 3 times per batch of edits and 6 per session, then tells the user the reply is unverified. Web UI files (`.svelte`, `.vue`, `.tsx`, `.jsx`, `.html`, `.astro`, `.css`, `.scss`, `.sass`, `.less`) count everywhere; native files (`.rs`, `.swift`, `.kt`, `.dart`, `.xaml`) count only under the configured UI source directory of an initialized app. Tests: `node --test tests/`.
 - **`tools/dis-lint.mjs`**: `node tools/dis-lint.mjs --app <appDir> --all [--verbose]`. Checks the direction record, and gives every UI technology the same static checks: literal colours, literal motion durations, literal spacing, radii of 10 px or more, literal visible text, and menus or popovers built in place instead of the shared component. Svelte, Vue and CSS also get entrance animations that fill `both`, native `<select>`, hand-made dialogs, local fixed bottom bars, redeclared global classes and menu actions that confirm through a separate dialog; with `--all`, shared components nothing imports. Rust/GPUI, React (TSX/JSX), SwiftUI, Jetpack Compose and Flutter are covered with patterns for each (`deferred(` overlays, `Text("…")`, `Modifier.padding(12.dp)`, `Duration(milliseconds: …)`, and so on); token definitions (`const`/`static`, upper-case constants) and Rust code after `#[cfg(test)]` are exempt. Allow the shared component's file under `allow.menu`, the theme under `allow.hex`. Layout, focus and what moves on screen cannot be proven from source: that is `dis-capture`'s job. A line ending in `dis-lint-ignore` is skipped; say why in the reply.
 - **`tools/dis-capture.mjs`**: runtime evidence for any UI technology. It captures the composed window from the outside (GPUI, WinUI, Electron, browsers, Flutter and Qt look the same to it) and judges the frames itself: `frames --pid <pid> --key "{TAB}"` (or `--click x,y`) triggers the interaction and reports **motion** (`animated: N frames over T ms`, `cut`, or `none`), **edges** (whether what appeared reaches a window edge, so an overlay may be cut) and **focus** (whether Tab produced a visible indicator); `frames --focus` without a trigger reports **stability** (anything that moved while nothing was done); `shot` takes one capture and flags a blank one. It writes images and a `dis-capture-*.json` manifest to `<app>/.design-intelligence/evidence/` (git-ignored). Cite the manifest: the hook accepts a *(runtime)* rule as satisfied only with a manifest captured after the edit, and a *(motion)* rule only with an `animated` verdict in its own entry, and rejects a satisfied rule that a cited verdict contradicts. Triggers take focus, so drive a test instance. Windows supports `shot` and `frames`. macOS supports `shot` (via `screencapture`; the app running the agent needs the Screen Recording permission) but not `frames`, because its capture is too slow to judge motion, so *(motion)* rules stay unverified there. On other platforms it reports that capture is unavailable and those rules stay unverified. Tests: `powershell -File tests/capture-scenarios.ps1`.
+- **`tools/dis-persona.mjs`**: browser helpers for a [user simulation](simulation.md), with the Playwright of the app under test: one persona per browser with its own device, language and session, screenshots, a side-by-side contact sheet, 200% text and measurements of what shows on the first screen. It refuses any address that is not this machine. The report starts from `templates/simulation-report.html`.
 - **`tools/dis-overlay-check.js`**: load it into a running web page and run `disOverlayCheck({ sideEffects })` to check that every popup opens inside the viewport and on top.
 
 Configure the linter in `<appDir>/.design-intelligence/lint.json` (every key optional):

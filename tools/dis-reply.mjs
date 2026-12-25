@@ -20,7 +20,7 @@ export function ruleTags(rulesFile = path.join(SKILL, 'rules.md')) {
   return new Map([...text.matchAll(/^- \*\*([^*]+?)\.\*\* \*\((runtime|motion)\)\*/gm)].map((m) => [m[1].trim(), m[2]]));
 }
 
-const MANIFEST_REF = /([\w@~:./\\-]*dis-capture-[\w.-]+\.json)/gi;
+const MANIFEST_REF = /dis-capture-[\w.-]+\.json/gi;
 // A verdict in a cited manifest that contradicts a rule marked satisfied.
 const CONTRADICTS = [
   [(rule, tag) => tag === 'motion', (v) => v.motion && !v.motion.startsWith('animated') && `motion verdict is "${v.motion}"`],
@@ -32,8 +32,7 @@ const CONTRADICTS = [
 
 /** Reads the dis-capture manifests cited in a text: [{ ref, file, m, problem }]. */
 function manifestsIn(text, bases, since) {
-  return [...String(text).matchAll(MANIFEST_REF)].map(([, ref]) => {
-    const file = resolveCited(ref, bases);
+  return citedPaths(text, MANIFEST_REF, bases).map(({ ref, hit: file }) => {
     if (!file) return { ref, problem: `cites ${ref}, which does not exist` };
     let m;
     try {
@@ -71,17 +70,44 @@ const CHECKLIST_STOP = new RegExp(`${SIBLINGS_START.source}|${RUNTIME_START.sour
 const TRAILER_STOP = new RegExp(`\\n\\s*\\n|\\n(?:#{1,6}\\s+)|${CHECKLIST_START.source}|${SIBLINGS_START.source}|${RUNTIME_START.source}|${VISIT_START.source}`, 'i');
 const NONE = /^\s*(none|nothing|no runtime|not gathered|ninguna|ninguno|nada|no se (?:pudo|recogi|ejecut)|sin evidencia)/i;
 const RUNTIME_WORDS = /\b(screenshot|capture|captura|runtime|ran the app|en la app|ventana|window|measured|medid[ao]|reproduc|dis-overlay-check|recorded|grabad|playwright)/i;
-const FILE_REF = /([\w@~.+\\/\\-]+\.[a-z0-9]{1,6}):(\d+)/gi;
-const IMAGE_REF = /([\w@~:.+\\/\\-]+\.(?:png|jpe?g|webp|gif|mp4|webm))/gi;
+// How a cited path ends; citedPaths finds where it starts.
+const FILE_REF = /\.[a-z][a-z0-9]{0,5}(?=:(\d+))/gi;
+const IMAGE_REF = /\.(?:png|jpe?g|webp|gif|mp4|webm)\b/gi;
 
-/** Resolves a cited path against the places a reply may cite from; null when it does not exist. */
-function resolveCited(ref, bases) {
-  const p = ref.replace(/^~(?=[\\/])/, process.env.USERPROFILE ?? process.env.HOME ?? '~');
+const expandHome = (ref) => ref.replace(/^~(?=[\\/])/, process.env.USERPROFILE ?? process.env.HOME ?? '~');
+
+/** The file at exactly the cited path, from any of the places a reply may cite from; null when there is none. */
+function resolveExact(ref, bases) {
+  const p = expandHome(ref);
   if (path.isAbsolute(p)) return fs.existsSync(p) ? p : null;
-  for (const b of bases) {
-    const hit = path.resolve(b, p);
-    if (fs.existsSync(hit)) return hit;
-  }
+  return bases.map((b) => path.resolve(b, p)).find((hit) => fs.existsSync(hit)) ?? null;
+}
+
+/**
+ * The paths a text cites, given how they end: [{ ref, hit, line }], `hit` null when the file does not exist.
+ * Real paths hold spaces, accents, parentheses and brackets (`src/routes/(app)/[id]/+page.svelte`), so where one
+ * starts cannot be told from its characters: the longest stretch before the ending that names an existing file wins.
+ */
+function citedPaths(text, ending, bases) {
+  return [...String(text).matchAll(ending)].map((m) => {
+    const end = m.index + m[0].length;
+    const before = text.slice(Math.max(text.lastIndexOf('\n', m.index) + 1, end - 300), end);
+    const starts = [0, ...[...before.matchAll(/[\s`"'<>()[\],;:*]/g)].map((s) => s.index + 1)];
+    for (const at of starts) {
+      const ref = before.slice(at);
+      const hit = /^\s/.test(ref) ? null : resolveExact(ref, bases);
+      if (hit) return { ref, hit, line: m[1] };
+    }
+    const ref = before.match(/[^\s`"'<>,;*]+$/)[0].replace(/^[([]+/, '').replace(/^.*\]\(/, '');
+    return { ref, hit: resolveCited(ref, bases), line: m[1] };
+  });
+}
+
+/** Resolves a cited path, or a bare file name next to a touched file; null when it does not exist. */
+function resolveCited(ref, bases) {
+  const exact = resolveExact(ref, bases);
+  const p = expandHome(ref);
+  if (exact || path.isAbsolute(p)) return exact;
   // A bare file name: accept it when it is one of the touched files or sits next to one.
   for (const b of bases) {
     const hit = path.join(b, path.basename(p));
@@ -101,7 +127,7 @@ function section(reply, start, stop) {
 /**
  * Returns the problems with a reply; empty when it passes.
  * ctx: { files: touched UI files, bases: dirs to resolve cited paths, required: rule names that must be listed,
- *        lintOpen: [{ rule, file, line }] new findings still present, siblings: [file paths],
+ *        lintOpen: [{ rule, file, line }] new findings still present,
  *        visit: whether the reply must say what a simulated user did with the change,
  *        since: ms timestamp of the first UI edit (cited capture manifests must be newer) }
  */
@@ -118,13 +144,13 @@ export function checkReply(reply, ctx) {
     const visit = section(reply, VISIT_START, TRAILER_STOP);
     if (visit == null) problems.push('no "User visit:" line: use the change in the running app as one of its users (simulation.md, "A visit after every change") and say who, what they wanted and what happened');
     else if (visit.trim().split(/\s+/).length < 8) problems.push('"User visit:" must say who, what they wanted and what happened, or why the app could not be used');
-    for (const m of (visit ?? '').matchAll(IMAGE_REF)) if (!resolveCited(m[1], ctx.bases)) problems.push(`"User visit:" cites ${m[1]}, which does not exist`);
+    for (const c of citedPaths(visit ?? '', IMAGE_REF, ctx.bases)) if (!c.hit) problems.push(`"User visit:" cites ${c.ref}, which does not exist`);
   }
 
   // The report lists only what fails; "Runtime evidence:" is optional and, when absent, means none was gathered.
   const runtimeNone = runtime == null || NONE.test(runtime);
   if (runtime != null && runtimeNone && runtime.trim().split(/\s+/).length < 5) problems.push('"Runtime evidence:" says none without saying why');
-  for (const m of (runtime ?? '').matchAll(IMAGE_REF)) if (!resolveCited(m[1], ctx.bases)) problems.push(`"Runtime evidence:" cites ${m[1]}, which does not exist`);
+  for (const c of citedPaths(runtime ?? '', IMAGE_REF, ctx.bases)) if (!c.hit) problems.push(`"Runtime evidence:" cites ${c.ref}, which does not exist`);
   const tags = ctx.ruleTags ?? ruleTags();
   const cited = manifestsIn(reply, ctx.bases, ctx.since);
   for (const c of cited) if (c.problem) problems.push(c.problem);
@@ -173,9 +199,8 @@ export function checkReply(reply, ctx) {
       problems.push(`${rule}: ${status} needs ${status === 'satisfied' ? 'the evidence' : status === 'not applicable' ? 'the reason' : 'what is missing'}`);
       continue;
     }
-    const refs = [...detail.matchAll(FILE_REF)];
-    for (const [, file, line] of refs) {
-      const hit = resolveCited(file, ctx.bases);
+    const refs = citedPaths(detail, FILE_REF, ctx.bases);
+    for (const { ref: file, hit, line } of refs) {
       if (!hit) problems.push(`${rule}: cites ${file}:${line}, which does not exist`);
       else if (fs.statSync(hit).isFile() && Number(line) > fs.readFileSync(hit, 'utf8').split('\n').length) problems.push(`${rule}: cites ${file}:${line}, past the end of the file`);
     }

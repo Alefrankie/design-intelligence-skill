@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // dis-lint: mechanical checks for DIS rules that grep can prove (tokens, one component per pattern, direction record).
 // Usage:
-//   node dis-lint.mjs --app <appDir> [files...]   check the given files (default: every .svelte/.css/.scss/.rs under src)
+//   node dis-lint.mjs --app <appDir> [files...]   check the given files (default: every UI file under src)
 //   node dis-lint.mjs --app <appDir> --all        also report shared components nothing imports
 //   --verbose                                     list every checked file
 //   --help                                        show the options
@@ -79,8 +79,9 @@ export function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, out);
-    else if (/\.(svelte|vue|tsx|jsx|css|scss|rs|swift|kt|dart)$/.test(e.name)) out.push(p);
+    if (e.isDirectory()) {
+      if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p, out); // installed packages and generated folders
+    } else if (/\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less|rs|swift|kt|dart)$/i.test(e.name)) out.push(p);
   }
   return out;
 }
@@ -95,10 +96,108 @@ export function globalClasses(app, cfg) {
   return set;
 }
 
+const blank = (s) => s.replace(/[^\n]/g, ' ');
+const STYLE = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+
 function styleRanges(text, isCss) {
   if (isCss) return [[0, text.length]];
-  return [...text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => [m.index + m[0].indexOf(m[1]), m.index + m[0].indexOf(m[1]) + m[1].length]);
+  return [...text.matchAll(STYLE)].map((m) => [m.index + m[0].indexOf('>') + 1, m.index + m[0].length - '</style>'.length]);
 }
+
+/** Blanks what is not CSS a person wrote as a value: comments, quoted text and url(). Positions stay the same. */
+const plainCss = (css, slashComments) =>
+  css.replace(slashComments ? /\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*|"[^"\n]*"|'[^'\n]*'|\burl\([^)]*\)/g : /\/\*[\s\S]*?\*\/|"[^"\n]*"|'[^'\n]*'|\burl\([^)]*\)/g, blank);
+
+/**
+ * The declarations of a stylesheet: [{ prop, value, at }], `at` the position of the value. Selectors are left out, so
+ * `#cafe { }` is not a colour, and so are token definitions (`--x`, `$x`, `@x`), the one place literals belong.
+ */
+function declarations(css, indented) {
+  const out = [];
+  const add = (part, start) => {
+    const m = part.match(/^\s*([\w-]+)\s*:([\s\S]*)$/);
+    if (m && !m[1].startsWith('--')) out.push({ prop: m[1].toLowerCase(), value: m[2], at: start + part.length - m[2].length });
+  };
+  if (indented) {
+    for (const m of css.matchAll(/^.+$/gm)) if (/:\s/.test(m[0])) add(m[0], m.index);
+    return out;
+  }
+  let start = 0;
+  for (const m of css.matchAll(/[{};]/g)) {
+    if (m[0] !== '{') add(css.slice(start, m.index), start);
+    start = m.index + 1;
+  }
+  add(css.slice(start), start);
+  return out;
+}
+
+/** Blanks `{…}` expressions, whatever they nest, so only the text and attributes written as such remain. */
+function withoutExpressions(markup) {
+  let out = '';
+  let depth = 0;
+  let from = 0;
+  for (const { 0: brace, index } of markup.matchAll(/[{}]/g)) {
+    if (brace === '{' && depth++ === 0) {
+      out += markup.slice(from, index);
+      from = index;
+    } else if (brace === '}' && depth && --depth === 0) {
+      out += blank(markup.slice(from, index + 1));
+      from = index + 1;
+    }
+  }
+  return out + (depth ? blank(markup.slice(from)) : markup.slice(from));
+}
+
+const TAG = /<(\/?)([a-zA-Z][\w.:-]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/g;
+const WORDS = /\p{L}{2,}/u;
+
+/** The text a person reads in markup, between tags or in an attribute: [{ text, at }]. Code samples are not copy. */
+function visibleText(markup) {
+  const plain = withoutExpressions(markup);
+  const out = [];
+  let end = 0;
+  let code = 0; // inside <code>, <pre>…
+  const text = (from, to) => {
+    const s = plain.slice(from, to);
+    const words = s.replace(/&#?\w+;|\s+/g, ' ').trim();
+    if (!code && WORDS.test(words)) out.push({ text: words, at: from + s.search(/\S/) });
+  };
+  for (const m of plain.matchAll(TAG)) {
+    text(end, m.index);
+    end = m.index + m[0].length;
+    if (/^(code|pre|kbd|samp)$/i.test(m[2]) && !m[3].endsWith('/')) code = Math.max(0, code + (m[1] ? -1 : 1));
+    for (const a of m[3].matchAll(/(?<![\w:.@-])(?:placeholder|title|aria-label|alt)=(["'])(.*?)\1/gs)) if (WORDS.test(a[2])) out.push({ text: a[2], at: end - 1 - m[3].length + a.index });
+  }
+  text(end, plain.length);
+  return out;
+}
+
+/** Runs `find(app, cfg)` once per app. */
+const perApp = (find) => {
+  const known = new Map();
+  return (app, cfg) => {
+    if (!known.has(app)) known.set(app, find(app, cfg));
+    return known.get(app);
+  };
+};
+
+/** Whether the app names its spacing: without spacing tokens there is nothing to use instead of a literal. */
+const hasSpacingTokens = perApp((app, cfg) => {
+  const file = path.join(app, cfg.globalsCss);
+  return fs.existsSync(file) && /--(?:space|spacing|gap)[\w-]*\s*:/.test(fs.readFileSync(file, 'utf8'));
+});
+
+/** The app's translation catalog and name. An app in one language has no catalog to take its text from. */
+const wording = perApp((app, cfg) => {
+  let pkg = {};
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch {} // no package.json, or one this check cannot read
+  const folders = ['.', cfg.src, `${cfg.src}/lib`, 'public', 'static'].flatMap((d) => ['i18n', 'locales', 'locale', 'messages', 'translations', 'lang'].map((n) => path.join(app, d, n)));
+  const library = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((n) => /i18n|intl|paraglide|lingui/i.test(n));
+  return { catalog: library || folders.some((d) => fs.existsSync(d)), name: letters(pkg.name) };
+});
+const letters = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\d]/gu, '');
 
 export function lintFile(file, app, cfg, globals) {
   const rel = norm(path.relative(path.join(app, cfg.src), file));
@@ -107,29 +206,45 @@ export function lintFile(file, app, cfg, globals) {
   const text = fs.readFileSync(file, 'utf8');
   if (file.endsWith('.rs')) return lintRust(text, file, cfg, allowed);
   if (/\.(tsx|jsx|swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed);
-  const isCss = /\.s?css$/.test(file);
+  const isCss = /\.(?:s?css|sass|less)$/i.test(file);
   const isGlobalCss = norm(path.resolve(file)) === norm(path.resolve(app, cfg.globalsCss));
   const lines = text.split('\n');
-  const lineAt = (i) => text.slice(0, i).split('\n').length;
+  const starts = [0];
+  for (const l of lines) starts.push(starts[starts.length - 1] + l.length + 1);
+  const lineAt = (i) => {
+    let low = 0, high = lines.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (starts[mid] <= i) low = mid;
+      else high = mid - 1;
+    }
+    return low + 1;
+  };
   const out = [];
   const add = (rule, i, extra = '') => {
     const n = lineAt(i);
-    if (/dis-lint-ignore/.test(lines[n - 1] ?? '')) return;
+    if (/dis-lint-ignore/.test(lines[n - 1])) return;
     if (!allowed(rule)) out.push({ file, line: n, rule, msg: RULES[rule] + extra });
+  };
+  const checkSpacing = hasSpacingTokens(app, cfg);
+  const checkValues = (found, base) => {
+    for (const { prop, value, at } of found) {
+      const literal = value.replace(/var\([^)]*\)/g, blank);
+      for (const h of literal.matchAll(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.][^)]*\)/g)) add('hex', base + at + h.index, ` (${h[0]})`);
+      const lead = base + at + value.search(/\S|$/);
+      if (/^(transition|animation)(-duration|-delay)?$/.test(prop) && /(^|[\s:,])\d*\.?\d+m?s\b/.test(literal)) add('motion', lead);
+      if (prop === 'animation' && /\bboth\b/.test(literal) && !/infinite/.test(literal)) add('animFill', lead);
+      if (/^border(-\w+)*-radius$/.test(prop) && /\b([1-9]\d{1,2})px\b/.test(literal) && !/999px/.test(literal)) add('radius', lead, ` (${value.trim()})`);
+      if (checkSpacing && /^(padding|margin|gap|row-gap|column-gap)/.test(prop)) {
+        const px = [...literal.matchAll(/(?<![\w.])(\d*\.?\d+)(px|rem)\b/g)].some((m) => Number(m[1]) * (m[2] === 'rem' ? 16 : 1) >= 2);
+        if (px) add('spacing', lead, ` (${prop}: ${value.trim()})`);
+      }
+    }
   };
 
   for (const [a, b] of styleRanges(text, isCss)) {
-    const css = text.slice(a, b);
-    // Colours and radii: token definitions (`--x: ...`) are the one place literals belong.
-    for (const m of css.matchAll(/^[^\n]*$/gm)) {
-      const ln = m[0];
-      if (/^\s*--[\w-]+\s*:/.test(ln) || /^\s*(\/\*|\*)/.test(ln)) continue;
-      for (const h of ln.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) add('hex', a + m.index + h.index, ` (${h[0]})`);
-      if (/^\s*(transition|animation)(-duration|-delay)?\s*:/.test(ln) && /(^|[\s:,])\d*\.?\d+m?s\b/.test(ln.replace(/var\([^)]*\)/g, ''))) add('motion', a + m.index);
-      if (/^\s*animation\s*:[^;]*\bboth\b/.test(ln) && !/infinite/.test(ln)) add('animFill', a + m.index);
-      const r = ln.match(/border-radius\s*:\s*([^;]+)/);
-      if (r && /\b([1-9]\d{1,2})px\b/.test(r[1]) && !/999px/.test(r[1])) add('radius', a + m.index, ` (${r[1].trim()})`);
-    }
+    const css = plainCss(text.slice(a, b), !/\.css$/i.test(file));
+    checkValues(declarations(css, /\.sass$/i.test(file)), a);
     if (!isGlobalCss) {
       // fixed + bottom in one rule
       for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
@@ -144,10 +259,17 @@ export function lintFile(file, app, cfg, globals) {
     }
   }
   if (!isCss) {
-    const markup = text.replace(/<style[^>]*>[\s\S]*?<\/style>/g, (s) => ' '.repeat(s.length)).replace(/<script[^>]*>[\s\S]*?<\/script>/g, (s) => s.replace(/[^\n]/g, ' '));
+    const markup = text
+      .replace(STYLE, blank)
+      .replace(/<script[^>]*>[\s\S]*?<\/script>|<!--[\s\S]*?-->|<!doctype[^>]*>|%[\w.]+%/gi, blank)
+      .replace(/\.astro$/i.test(file) ? /^---\r?\n[\s\S]*?\n---/ : /(?!)/, blank);
     for (const m of markup.matchAll(/<select\b/g)) add('select', m.index);
     for (const m of markup.matchAll(/<dialog\b|role="dialog"|role="alertdialog"/g)) add('dialog', m.index);
     for (const m of markup.matchAll(/role="(?:menu|listbox)"|\spopover(?:=|[\s>])/g)) add('menu', m.index);
+    for (const m of withoutExpressions(markup).matchAll(/(?<![\w:-])style=(["'])(.*?)\1/gs)) checkValues(declarations(m[2]), m.index + m[0].length - 1 - m[2].length);
+    const { catalog, name } = wording(app, cfg);
+    // The product's own name is the same in every language.
+    if (catalog) for (const { text: words, at } of visibleText(markup)) if (letters(words) !== name) add('copy', at, ` ("${words.length > 60 ? `${words.slice(0, 57)}…` : words}")`);
     // A menu item whose handler asks again in a separate dialog instead of the item's in-sheet confirm.
     const script = (text.match(/<script[^>]*>([\s\S]*?)<\/script>/) ?? [, ''])[1];
     for (const m of text.matchAll(/onselect:\s*(?:\(\)\s*=>\s*)?(?:void\s+)?([A-Za-z_$][\w$]*)/g)) {
@@ -179,7 +301,7 @@ export function lintRust(text, file, cfg, allowed) {
   for (let i = 0; i < lines.length; i++) {
     const n = i + 1;
     if (/^\s*#\[cfg\(test\)\]/.test(lines[i])) break;
-    const ln = lines[i].replace(/\/\/.*$/, '');
+    const ln = lines[i].replace(/(?<!:)\/\/.*$/, '');
     const isToken = /^\s*(pub(\([^)]*\))?\s+)?(const|static)\s/.test(ln);
     if (!isToken) {
       for (const m of ln.matchAll(/\b(?:rgba?|hsla?)\(\s*(?:0x[0-9a-fA-F]+|[\d.]+)/g)) add('hex', n, ` (${m[0]}…)`);
@@ -197,7 +319,7 @@ export function lintRust(text, file, cfg, allowed) {
 }
 
 /**
- * Component code outside Svelte and Rust: React/JSX, Vue, SwiftUI, Jetpack Compose and Flutter. The same rules as
+ * Component code: React/JSX, SwiftUI, Jetpack Compose and Flutter. The same rules as
  * everywhere else: literal colours, motion durations, spacing and visible text, and hand-made overlays.
  */
 export function lintCode(text, file, cfg, allowed) {
@@ -208,10 +330,10 @@ export function lintCode(text, file, cfg, allowed) {
     if (!allowed(rule)) out.push({ file, line: n, rule, msg: RULES[rule] + extra });
   };
   const ext = path.extname(file).toLowerCase();
-  const web = ['.tsx', '.jsx', '.vue'].includes(ext);
+  const web = ['.tsx', '.jsx'].includes(ext);
   for (let i = 0; i < lines.length; i++) {
     const n = i + 1;
-    const ln = lines[i].replace(/\/\/.*$/, '');
+    const ln = lines[i].replace(/(?<!:)\/\/.*$/, '');
     if (/^\s*(export\s+)?(const|let|val|static\s+const|static\s+let)\s+[A-Z_][A-Z0-9_]*\s*[:=]/.test(ln)) continue; // token definitions
     // Colours: '#abc' in strings, rgb()/hsl(), Color(0xFF…), Color(red: …), Color.fromARGB(…).
     for (const m of ln.matchAll(/["'`]#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(\s*\d|\bColor\(\s*0x[0-9a-fA-F]+|\bColor\(\s*red:|\bColor\.fromA?RGBO?\(/g)) add('hex', n, ` (${m[0]}…)`);
@@ -223,7 +345,7 @@ export function lintCode(text, file, cfg, allowed) {
     for (const m of ln.matchAll(/\b(?:padding|margin|gap)\w*\s*[:(]\s*['"]?(\d+(?:\.\d+)?)(?:px|\.dp)?['"]?|\bEdgeInsets\.\w+\(\s*(\d+)|\bSizedBox\(\s*(?:height|width):\s*(\d+)/g)) {
       if (Number(m[1] ?? m[2] ?? m[3]) >= 2) add('spacing', n, ` (${m[0]}…)`);
     }
-    // Visible text: Text("…") in SwiftUI/Compose/Flutter, JSX/Vue text between tags.
+    // Visible text: Text("…") in SwiftUI/Compose/Flutter, JSX text between tags.
     for (const m of ln.matchAll(/\bText\(\s*["']((?:[^"'\\]|\\.)*)["']/g)) if (/\p{L}{2,}/u.test(m[1])) add('copy', n, ` ("${m[1]}")`);
     if (web) {
       for (const m of ln.matchAll(/>\s*([^<>{}\n]*\p{L}{2,}[^<>{}\n]*?)\s*</gu)) if (!/^[\s\d\W]*$/u.test(m[1])) add('copy', n, ` ("${m[1].trim()}")`);
@@ -240,13 +362,13 @@ function unusedComponents(app, cfg) {
   const ts = [];
   (function w(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) w(p); else if (/\.(svelte|ts|js)$/.test(e.name)) ts.push(p); } })(path.join(app, cfg.src));
   const bodies = ts.map((f) => [f, fs.readFileSync(f, 'utf8')]);
+  const importedBy = new Map(); // component file name -> the files that import it
+  for (const [p, body] of bodies) for (const [, name] of body.matchAll(/[/'"]([^/'"\n]+\.svelte)['"]/g)) importedBy.set(name, [...(importedBy.get(name) ?? []), p]);
   const out = [];
   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.svelte'))) {
-    const name = f.replace('.svelte', '');
     const rel = norm(path.relative(path.join(app, cfg.src), path.join(dir, f)));
     if (cfg.ignore.some((r) => r.test(rel)) || cfg.allow.unused.some((r) => r.test(rel))) continue;
-    const used = bodies.some(([p, b]) => !p.endsWith(path.sep + f) && new RegExp(`[/'"]${name}\\.svelte['"]`).test(b));
-    if (!used) out.push({ file: path.join(dir, f), line: 1, rule: 'unused', msg: RULES.unused });
+    if (!importedBy.get(f)?.some((p) => !p.endsWith(path.sep + f))) out.push({ file: path.join(dir, f), line: 1, rule: 'unused', msg: RULES.unused });
   }
   return out;
 }
@@ -316,14 +438,25 @@ function report(findings, color) {
 
 function main() {
   const args = process.argv.slice(2);
+  const stop = (why) => {
+    console.error(`dis-lint: ${why}\n\n${USAGE}`);
+    process.exit(2);
+  };
+  if (args.includes('--help') || args.includes('-h')) return console.log(USAGE);
   const ai = args.indexOf('--app');
+  const unknown = args.find((a) => a.startsWith('-') && !['--app', '--all', '--verbose'].includes(a));
+  if (unknown) stop(`unknown option ${unknown}`);
+  if (ai >= 0 && (!args[ai + 1] || args[ai + 1].startsWith('--'))) stop('--app needs a folder');
   const app = path.resolve(ai >= 0 ? args[ai + 1] : '.');
   if (!fs.statSync(app, { throwIfNoEntry: false })?.isDirectory()) stop(`there is no folder at ${norm(app)}`);
   const cfg = loadConfig(app);
+  const src = path.join(app, cfg.src);
+  const files = args.filter((a, i) => !a.startsWith('--') && (ai < 0 || i !== ai + 1)).map((f) => path.resolve(f));
+  const missing = files.find((f) => !fs.statSync(f, { throwIfNoEntry: false })?.isFile());
+  if (missing) stop(`there is no file at ${norm(missing)}`);
   const globals = globalClasses(app, cfg);
-  const targets = files.length ? files.map((f) => path.resolve(f)) : walk(path.join(app, cfg.src));
-  const linted = targets.filter((f) => !cfg.ignore.some((r) => r.test(norm(path.relative(path.join(app, cfg.src), f)))));
-  const findings = linted.flatMap((f) => lintFile(f, app, cfg, globals)).concat(checkConfig(app), checkDirection(app));
+  const linted = (files.length ? files : walk(src)).filter((f) => !cfg.ignore.some((r) => r.test(norm(path.relative(src, f)))));
+  const findings = [...checkConfig(app), ...checkDirection(app), ...linted.flatMap((f) => lintFile(f, app, cfg, globals))];
   if (args.includes('--all')) findings.push(...unusedComponents(app, cfg));
   if (args.includes('--verbose')) for (const f of linted) console.log(`checked  ${norm(path.relative(app, f))}`);
   if (!linted.length) console.log(`No UI files in ${norm(src)}. If the interface lives elsewhere, set "src" in .design-intelligence/lint.json.`);
@@ -335,8 +468,3 @@ function main() {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]).toLowerCase() === fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase()) main();
-  const stop = (why) => {
-    console.error(`dis-lint: ${why}\n\n${USAGE}`);
-    process.exit(2);
-  };
-  if (args.includes('--help') || args.includes('-h')) return console.log(USAGE);

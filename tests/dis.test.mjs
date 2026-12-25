@@ -601,3 +601,69 @@ test('the simulation report names every cell, so its tables can stack on a phone
     assert.doesNotMatch(table, /<td>/);
   }
 });
+
+/** The findings of one file of an app, as "line rule". */
+async function lintText(name, text, { catalog = true, tokens = ':root { --space-2: 8px; }' } = {}) {
+  const { globalClasses, lintFile, loadConfig } = await import('../tools/dis-lint.mjs');
+  const app = tempDir('app');
+  fs.mkdirSync(path.join(app, 'src'));
+  fs.writeFileSync(path.join(app, 'package.json'), '{ "name": "my-shop" }');
+  fs.writeFileSync(path.join(app, 'src/app.css'), tokens);
+  if (catalog) fs.mkdirSync(path.join(app, 'messages'));
+  const file = path.join(app, 'src', name);
+  fs.writeFileSync(file, text);
+  const cfg = loadConfig(app);
+  return lintFile(file, app, cfg, globalClasses(app, cfg)).map((f) => `${f.line} ${f.rule}`);
+}
+
+test('dis-lint reads values, not selectors, comments, addresses or token definitions', async () => {
+  for (const css of ['#cafe, .a #fade:hover { color: var(--x); }', ':root{--a:#fff;--b:linear-gradient(\n#000,\n#111)}', '/* #fff */ a { background: url(#abc123); content: "#fff"; }', 'a { border-radius: 999px; transition: opacity var(--fast, 200ms); }']) {
+    assert.deepEqual(await lintText('a.css', css), [], css);
+  }
+  assert.deepEqual(await lintText('a.css', 'a {\n  color: rgb(0 0 0 / .4);\n  border: 1px solid #123456;\n}'), ['2 hex', '3 hex']);
+  assert.deepEqual(await lintText('a.scss', '$brand: #fff;\na { // color: #fff\n  &:hover { color: #abcdef; }\n}'), ['3 hex']);
+  assert.deepEqual(await lintText('a.less', '@brand: #fff;\n.a { color: #abc; }'), ['2 hex']);
+  assert.deepEqual(await lintText('a.sass', '.a\n  color: #abc\n  transition: color 200ms'), ['2 hex', '3 motion']);
+});
+
+test('dis-lint asks for a token or a catalog only in an app that has one', async () => {
+  const css = 'a { padding: 0 12px; margin: var(--space-2) 1px; gap: .5rem; }';
+  assert.deepEqual(await lintText('a.css', css), ['1 spacing', '1 spacing']);
+  assert.deepEqual(await lintText('a.css', css, { tokens: '' }), []);
+  assert.deepEqual(await lintText('a.svelte', '<p>Hello there</p>'), ['1 copy']);
+  assert.deepEqual(await lintText('a.svelte', '<p>Hello there</p>', { catalog: false }), []);
+});
+
+test('dis-lint finds the text people read in Svelte, Vue, Astro and HTML, and only that', async () => {
+  const svelte = '{#if a > b}\n<p>Hello {name}</p>\n{:else}{"Text"}{/if}\n<button aria-label="Close" onclick={() => x("<p>no</p>")}>×</button>\n<code>npm run dev</code> <b>&nbsp;My Shop</b>';
+  assert.deepEqual(await lintText('a.svelte', svelte), ['2 copy', '4 copy']);
+  assert.deepEqual(await lintText('a.vue', `<template>\n<p :title="'x' > y" title="Hello">{{ t("a") }}</p>\n</template>\n<script>const a = "<p>Hello</p>"</script>`), ['2 copy']);
+  assert.deepEqual(await lintText('a.astro', '---\nconst t = "<p>Hello</p>";\n---\n<h1>Welcome</h1>'), ['4 copy']);
+  assert.deepEqual(await lintText('a.html', '<!doctype html>\n<!-- <select> Hello -->\n<div style="color:#fff">%app.body%</div>'), ['3 hex']);
+});
+
+test('dis-lint: a stylesheet with thousands of findings stays well inside the hook limit', async () => {
+  const css = Array.from({ length: 8000 }, () => 'a {\n  color: #ff0000;\n}\n').join('');
+  const start = performance.now();
+  assert.equal((await lintText('a.css', css)).length, 8000);
+  assert.ok(performance.now() - start < 2000, 'the hook has 5 s before a UI edit');
+});
+
+test('dis-lint command: help, wrong use and a readable report', () => {
+  const app = makeApp();
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-lint.mjs'), ...args], { cwd: app, encoding: 'utf8' });
+  assert.match(run('--help').stdout, /^Usage:/);
+  for (const [args, why] of [[['--app', 'nowhere'], /there is no folder at .*nowhere/], [['--app'], /--app needs a folder/], [['--al'], /unknown option --al/], [['src/Nope.svelte'], /there is no file at .*Nope\.svelte/]]) {
+    const r = run(...args);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, why);
+  }
+  assert.match(run().stdout, /^dis-lint: no findings, 5 files checked/);
+  fs.writeFileSync(path.join(app, 'src/About.svelte'), '<style>\n  p { color: #ff0000; }\n  b { color: #00ff00; }\n</style>\n');
+  const r = run();
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout.match(/Raw colour/g).length, 1, 'each explanation once');
+  assert.match(r.stdout, /^hex \(2\)/m);
+  assert.match(r.stdout, /^ {2}src\/About\.svelte:2 {2}#ff0000$/m);
+  assert.match(r.stdout, /2 findings in 1 file, 5 files checked/);
+});

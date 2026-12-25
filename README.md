@@ -130,7 +130,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 | --- | --- |
 | [`tools/install.mjs`](tools/install.mjs) | The installer behind `install.sh` and `install.ps1`: `--check`, `--uninstall`. |
 | [`tools/dis-hook.mjs`](tools/dis-hook.mjs) | Claude Code / Codex hook: baseline lint before a UI edit, new findings after it, reply validation at the end of the turn. Blocks up to 3 times per batch of edits, then tells the user the reply is unverified. |
-| [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. |
+| [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. Says which of the app's tokens to use instead of a loose value. |
 | [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed and warns about changes outside the intended area. See [Platform support](#platform-support). |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final `DIS checklist` is complete and that its evidence exists. Used by the hook. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
@@ -140,6 +140,8 @@ Agents run these tools themselves when DIS applies. To lint an app by hand:
 ```sh
 node ~/.agents/skills/design-intelligence-skill/tools/dis-lint.mjs --app path/to/app --all
 ```
+
+A loose colour, corner, duration or space comes with the token to use, for example `#f59e0a → var(--accent), the closest`.
 
 Configure it in `<app>/.design-intelligence/lint.json` (every key optional):
 

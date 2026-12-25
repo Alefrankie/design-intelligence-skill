@@ -664,7 +664,7 @@ test('dis-lint command: help, wrong use and a readable report', () => {
   assert.equal(r.status, 1);
   assert.equal(r.stdout.match(/Raw colour/g).length, 1, 'each explanation once');
   assert.match(r.stdout, /^hex \(2\)/m);
-  assert.match(r.stdout, /^ {2}src\/About\.svelte:2 {2}#ff0000$/m);
+  assert.match(r.stdout, /^ {2}src\/About\.svelte:2 {2}#ff0000 → no token is close$/m);
   assert.match(r.stdout, /2 findings in 1 file, 5 files checked/);
 });
 
@@ -714,6 +714,53 @@ test('installer: --check ends by saying where things stand', () => {
   assert.match(installer(home, '--check').stdout, /[1-9]\d* to fix: run the installer/);
   installer(home);
   assert.match(installer(home, '--check').stdout, /Everything is installed and up to date\./);
+});
+
+test('dis-lint says which token to use for a loose value', async () => {
+  const app = makeApp();
+  const w = (rel, text) => fs.writeFileSync(path.join(app, rel), text);
+  w('src/app.css', `:root {
+  --accent: #f59e0b;
+  --brand: var(--accent);
+  --surface: light-dark(#ffffff, #171518);
+  --radius-card: 16px; --time-fast: 120ms; --space-2: 8px;
+}
+.card { --local: #00ff00; }
+`);
+  w('src/About.svelte', `<style>
+  a { color: #f59e0b; }
+  b { color: rgb(245 158 10); }
+  i { color: #171518; }
+  p { color: #00ff00; }
+  u { border-radius: 15px; }
+  s { transition: opacity 0.12s; }
+  em { padding: 9px 40px; }
+  q { color: rgb(255 255 255 / 0.5); }
+</style>
+`);
+  w('src/Card.tsx', 'export const Card = () => <p style={{ color: "#f59e0b" }} />;\n');
+  const { globalClasses, lintFile, loadConfig } = await import('../tools/dis-lint.mjs');
+  const cfg = loadConfig(app);
+  const lint = (rel) => lintFile(path.join(app, rel), app, cfg, globalClasses(app, cfg)).map((f) => f.msg.slice(f.msg.indexOf(').') + 3));
+  assert.deepEqual(lint('src/About.svelte'), [
+    '(#f59e0b → var(--accent) or var(--brand), same value; choose by meaning)',
+    '(rgb(245 158 10) → var(--accent) or var(--brand), same value; choose by meaning)',
+    '(#171518 → var(--surface) in the dark theme, same value)',
+    '(#00ff00 → no token is close)',
+    '(15px → var(--radius-card), the closest)',
+    '(0.12s → var(--time-fast), same value)',
+    '(padding: 9px 40px; 9px → var(--space-2), the closest; 40px → no token is close)',
+    '(rgb(255 255 255 / 0.5) → no token is close)',
+  ]);
+  assert.match(lint('src/Card.tsx')[0], /var\(--accent\)/);
+});
+
+test('colours are compared as people see them, however they are written', async () => {
+  const { parseColour } = await import('../tools/dis-tokens.mjs');
+  for (const same of ['#f00', '#ff0000ff', 'rgb(255, 0, 0)', 'rgb(100% 0% 0%)', 'hsl(0 100% 50%)', 'hsl(1turn, 100%, 50%)', 'oklch(62.8% 0.2577 29.23)']) {
+    parseColour('#ff0000').forEach((v, i) => assert.ok(Math.abs(parseColour(same)[i] - v) < 0.002, same));
+  }
+  for (const other of ['red', 'rgb(var(--x))', 'rgb(from red r g b)', '#12345', 'oklch(none 0 0)', '']) assert.equal(parseColour(other), null, other);
 });
 
 test('reply: valid reports are accepted however their list and headings are written', () => {

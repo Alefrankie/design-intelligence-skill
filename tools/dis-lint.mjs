@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cssTokens, suggester } from './dis-tokens.mjs';
 
 const RULES = {
   hex: 'Raw colour: use a token (rules: Tokens, not values).',
@@ -105,8 +106,9 @@ function styleRanges(text, isCss) {
 }
 
 /** Blanks what is not CSS a person wrote as a value: comments, quoted text and url(). Positions stay the same. */
-const plainCss = (css, slashComments) =>
-  css.replace(slashComments ? /\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*|"[^"\n]*"|'[^'\n]*'|\burl\([^)]*\)/g : /\/\*[\s\S]*?\*\/|"[^"\n]*"|'[^'\n]*'|\burl\([^)]*\)/g, blank);
+export function plainCss(css, slashComments) {
+  return css.replace(slashComments ? /\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*|"[^"\n]*"|'[^'\n]*'|\burl\([^)]*\)/g : /\/\*[\s\S]*?\*\/|"[^"\n]*"|'[^'\n]*'|\burl\([^)]*\)/g, blank);
+}
 
 /**
  * The declarations of a stylesheet: [{ prop, value, at }], `at` the position of the value. Selectors are left out, so
@@ -187,8 +189,11 @@ const hasSpacingTokens = perApp((app, cfg) => {
   return fs.existsSync(file) && /--(?:space|spacing|gap)[\w-]*\s*:/.test(fs.readFileSync(file, 'utf8'));
 });
 
+/** Which of the app's tokens to use for a literal value. Read only once there is something to suggest. */
+const suggestions = perApp((app, cfg) => suggester(cssTokens(app, cfg)));
+
 /** The app's translation catalog and name. An app in one language has no catalog to take its text from. */
-const wording = perApp((app, cfg) => {
+export const wording = perApp((app, cfg) => {
   let pkg = {};
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
@@ -205,7 +210,7 @@ export function lintFile(file, app, cfg, globals) {
   const allowed = (rule) => cfg.allow[rule].some((r) => r.test(rel));
   const text = fs.readFileSync(file, 'utf8');
   if (file.endsWith('.rs')) return lintRust(text, file, cfg, allowed);
-  if (/\.(tsx|jsx|swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed);
+  if (/\.(tsx|jsx|swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed, /\.(tsx|jsx)$/i.test(file) ? (kind, value) => suggestions(app, cfg)(kind, value) : undefined);
   const isCss = /\.(?:s?css|sass|less)$/i.test(file);
   const isGlobalCss = norm(path.resolve(file)) === norm(path.resolve(app, cfg.globalsCss));
   const lines = text.split('\n');
@@ -224,20 +229,24 @@ export function lintFile(file, app, cfg, globals) {
   const add = (rule, i, extra = '') => {
     const n = lineAt(i);
     if (/dis-lint-ignore/.test(lines[n - 1])) return;
-    if (!allowed(rule)) out.push({ file, line: n, rule, msg: RULES[rule] + extra });
+    if (!allowed(rule)) out.push({ file, line: n, rule, msg: RULES[rule] + (typeof extra === 'function' ? extra() : extra) });
   };
   const checkSpacing = hasSpacingTokens(app, cfg);
+  const token = (kind, value) => suggestions(app, cfg)(kind, value);
   const checkValues = (found, base) => {
     for (const { prop, value, at } of found) {
       const literal = value.replace(/var\([^)]*\)/g, blank);
-      for (const h of literal.matchAll(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.][^)]*\)/g)) add('hex', base + at + h.index, ` (${h[0]})`);
+      for (const h of literal.matchAll(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.][^)]*\)/g)) add('hex', base + at + h.index, () => ` (${h[0]}${token('hex', h[0])})`);
       const lead = base + at + value.search(/\S|$/);
-      if (/^(transition|animation)(-duration|-delay)?$/.test(prop) && /(^|[\s:,])\d*\.?\d+m?s\b/.test(literal)) add('motion', lead);
+      if (/^(transition|animation)(-duration|-delay)?$/.test(prop) && /(^|[\s:,])\d*\.?\d+m?s\b/.test(literal)) {
+        const time = literal.match(/(?<![\w.-])\d*\.?\d+m?s\b/)?.[0] ?? '';
+        add('motion', lead, () => ` (${time}${token('motion', time)})`);
+      }
       if (prop === 'animation' && /\bboth\b/.test(literal) && !/infinite/.test(literal)) add('animFill', lead);
-      if (/^border(-\w+)*-radius$/.test(prop) && /\b([1-9]\d{1,2})px\b/.test(literal) && !/999px/.test(literal)) add('radius', lead, ` (${value.trim()})`);
+      if (/^border(-\w+)*-radius$/.test(prop) && /\b([1-9]\d{1,2})px\b/.test(literal) && !/999px/.test(literal)) add('radius', lead, () => ` (${value.trim()}${token('radius', value.trim())})`);
       if (checkSpacing && /^(padding|margin|gap|row-gap|column-gap)/.test(prop)) {
-        const px = [...literal.matchAll(/(?<![\w.])(\d*\.?\d+)(px|rem)\b/g)].some((m) => Number(m[1]) * (m[2] === 'rem' ? 16 : 1) >= 2);
-        if (px) add('spacing', lead, ` (${prop}: ${value.trim()})`);
+        const loose = [...literal.matchAll(/(?<![\w.])(\d*\.?\d+)(px|rem)\b/g)].filter((m) => Number(m[1]) * (m[2] === 'rem' ? 16 : 1) >= 2).map((m) => m[0]);
+        if (loose.length) add('spacing', lead, () => ` (${prop}: ${value.trim()}${[...new Set(loose)].map((v) => (loose.length > 1 ? `; ${v}` : '') + token('spacing', v)).join('')})`);
       }
     }
   };
@@ -322,7 +331,7 @@ export function lintRust(text, file, cfg, allowed) {
  * Component code: React/JSX, SwiftUI, Jetpack Compose and Flutter. The same rules as
  * everywhere else: literal colours, motion durations, spacing and visible text, and hand-made overlays.
  */
-export function lintCode(text, file, cfg, allowed) {
+export function lintCode(text, file, cfg, allowed, token = () => '') {
   const lines = text.split('\n');
   const out = [];
   const add = (rule, n, extra = '') => {
@@ -336,7 +345,7 @@ export function lintCode(text, file, cfg, allowed) {
     const ln = lines[i].replace(/(?<!:)\/\/.*$/, '');
     if (/^\s*(export\s+)?(const|let|val|static\s+const|static\s+let)\s+[A-Z_][A-Z0-9_]*\s*[:=]/.test(ln)) continue; // token definitions
     // Colours: '#abc' in strings, rgb()/hsl(), Color(0xFF…), Color(red: …), Color.fromARGB(…).
-    for (const m of ln.matchAll(/["'`]#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(\s*\d|\bColor\(\s*0x[0-9a-fA-F]+|\bColor\(\s*red:|\bColor\.fromA?RGBO?\(/g)) add('hex', n, ` (${m[0]}…)`);
+    for (const m of ln.matchAll(/["'`]#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(\s*\d|\bColor\(\s*0x[0-9a-fA-F]+|\bColor\(\s*red:|\bColor\.fromA?RGBO?\(/g)) add('hex', n, ` (${m[0]}…${token('hex', m[0].slice(1))})`);
     // Durations: '200ms' in strings, duration: 300 / Duration(milliseconds: 300) / tween(300) / .easeInOut(duration: 0.3).
     for (const m of ln.matchAll(/["'`][^"'`]*\b\d+m?s\b[^"'`]*["'`]|\bDuration\(\s*milliseconds:\s*\d|\btween\(\s*(?:durationMillis\s*=\s*)?\d|\bduration:\s*[\d.]+|\bdurationMillis\s*=\s*\d/g)) {
       if (/transition|animation|duration|tween|Duration/i.test(ln)) add('motion', n, ` (${m[0].trim()})`);

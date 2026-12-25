@@ -12,9 +12,24 @@ import { checkReply, findSiblings, ruleNames } from '../tools/dis-reply.mjs';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HOOK = path.join(ROOT, 'tools', 'dis-hook.mjs');
 
+// Every temporary folder of a run, removed at the end.
+const temporary = [];
+function tempDir(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dis-${name}-`));
+  temporary.push(dir);
+  return dir;
+}
+/** A session id for the hook, whose state file is removed at the end too. */
+function newSession() {
+  const id = `test-${process.pid}-${temporary.length}`;
+  temporary.push(path.join(os.tmpdir(), `dis-touched-${id}.json`));
+  return id;
+}
+test.after(() => temporary.forEach((p) => fs.rmSync(p, { recursive: true, force: true })));
+
 /** A small initialized app: a button component, two screens that use it, one that does not. */
 function makeApp() {
-  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-app-'));
+  const app = tempDir('app');
   const w = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(app, rel)), { recursive: true });
     fs.writeFileSync(path.join(app, rel), text);
@@ -183,7 +198,7 @@ test('siblings are the untouched files that share what the edit used', () => {
 test('hook: reports only findings the edit added, then validates the reply and finds siblings', () => {
   const app = makeApp();
   const file = path.join(app, 'src/PrimaryButton.svelte');
-  const session = `t${Date.now()}`;
+  const session = newSession();
   const edit = { tool_name: 'Edit', tool_input: { file_path: file, new_string: '.primary { color: #ff0000; }' } };
   // An older finding exists before the edit; it must not be reported as new.
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('</style>', '  .old { background: #000000; }\n</style>'));
@@ -211,7 +226,7 @@ test('hook: reports only findings the edit added, then validates the reply and f
 test('hook: gives up after three blocks and tells the user', () => {
   const app = makeApp();
   const file = path.join(app, 'src/Checkout.svelte');
-  const session = `g${Date.now()}`;
+  const session = newSession();
   hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, tool_input: { file_path: file, new_string: 'x' } });
   for (let i = 1; i <= 3; i++) assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' }).decision, 'block');
   const last = hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' });
@@ -220,7 +235,7 @@ test('hook: gives up after three blocks and tells the user', () => {
 
 test('hook: Codex apply_patch is tracked without PreToolUse context', () => {
   const app = makeApp();
-  const session = `c${Date.now()}`;
+  const session = newSession();
   const patch = { tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: src/About.svelte\n+<p>{aboutText}</p>\n*** End Patch' } };
   assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: session, cwd: app, ...patch }, ['--agent', 'codex']), null);
   hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, ...patch }, ['--agent', 'codex']);
@@ -229,7 +244,7 @@ test('hook: Codex apply_patch is tracked without PreToolUse context', () => {
 
 test('hook: ignores non-UI files', () => {
   const app = makeApp();
-  assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: 'n', cwd: app, tool_input: { file_path: path.join(app, 'README.md') } }), null);
+  assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: newSession(), cwd: app, tool_input: { file_path: path.join(app, 'README.md') } }), null);
 });
 
 /** A fake dis-capture manifest with one image, as the capture tool writes it. */
@@ -371,7 +386,7 @@ test('dis-lint applies the same checks to every UI technology', async () => {
 
 test('the full procedure loads once, at the first UI edit, and never for backend work', () => {
   const app = makeApp();
-  const session = `b${Date.now()}`;
+  const session = newSession();
   fs.writeFileSync(path.join(app, 'server.py'), 'print(1)\n');
   const backend = { hook_event_name: 'PreToolUse', session_id: session, cwd: app, tool_input: { file_path: path.join(app, 'server.py') } };
   assert.equal(hook(backend), null);
@@ -386,7 +401,7 @@ test('the full procedure loads once, at the first UI edit, and never for backend
 
 test('Codex is briefed after its first UI edit', () => {
   const app = makeApp();
-  const session = `cb${Date.now()}`;
+  const session = newSession();
   const patch = { session_id: session, cwd: app, tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: src/About.svelte\n+<p>{aboutText}</p>\n*** End Patch' } };
   const first = hook({ hook_event_name: 'PostToolUse', ...patch }, ['--agent', 'codex']);
   assert.match(first.hookSpecificOutput.additionalContext, /DIS procedure for this UI task/);
@@ -399,7 +414,7 @@ test('the always-loaded instruction stays small', () => {
 });
 
 test('installer: install is idempotent, repairs a dangling link and uninstall restores every file', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-home-'));
+  const home = tempDir('home');
   const w = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
     fs.writeFileSync(path.join(home, rel), text);
@@ -410,7 +425,7 @@ test('installer: install is idempotent, repairs a dangling link and uninstall re
   w('.claude/settings.json', userSettings);
   fs.mkdirSync(path.join(home, '.codex'));
   // A link left behind by a clone that was moved away.
-  const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-gone-'));
+  const gone = tempDir('gone');
   fs.mkdirSync(path.join(home, '.agents', 'skills'), { recursive: true });
   const homeLink = path.join(home, '.agents', 'skills', 'design-intelligence-skill');
   fs.symlinkSync(gone, homeLink, 'junction');
@@ -450,7 +465,7 @@ test('installer: install is idempotent, repairs a dangling link and uninstall re
 });
 
 test('installer: says so when no agent is installed', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-empty-'));
+  const home = tempDir('empty');
   const r = installer(home);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /No agent configuration found/);
@@ -475,4 +490,114 @@ test('reply: a user visit says who, what they wanted and what happened', () => {
   assert.match(checkReply(`${report}**User visit:** done, fine.`, ctx).join(), /must say who/);
   assert.deepEqual(checkReply(`${report}**Visita de usuario:** Luis, con prisa, quería guardar un plato desde el móvil; lo guardó y seguía ahí al volver.`, ctx), []);
   assert.deepEqual(checkReply(report, { bases: ['.'] }), []);
+});
+
+test('reply: cites real paths with route groups, parameters, spaces and accents', () => {
+  const app = makeApp();
+  const files = ['src/routes/(app)/[id]/+page.svelte', 'src/app/[slug]/page.tsx', 'src/My Screen.svelte', 'src/Botón.svelte'];
+  for (const f of files) {
+    fs.mkdirSync(path.dirname(path.join(app, f)), { recursive: true });
+    fs.writeFileSync(path.join(app, f), 'one\ntwo\n');
+  }
+  const fixed = (ref) => checkReply(`### DIS — 1 fixed · No action needed\n\n**Fixed**\n- **Tokens, not values (fixed):** a literal colour became the accent token ${ref}.`, { bases: [app] });
+  for (const f of files) {
+    for (const ref of [`(${f}:2)`, `(\`${f}:2\`)`, `([the screen](${f}:2))`, `(src/theme.css:1, ${f}:2)`]) assert.deepEqual(fixed(ref), [], ref);
+    assert.match(fixed(`(${f}:99)`).join(), /past the end of the file/, f);
+  }
+  assert.match(fixed('(src/routes/(app)/[id]/+error.svelte:2)').join(), /cites src\/routes\/\(app\)\/\[id\]\/\+error\.svelte:2, which does not exist/);
+  // An address with a port is not a file reference.
+  assert.deepEqual(fixed('at http://127.0.0.1:5199 (src/theme.css:2)'), []);
+  const shot = path.join(app, 'evidencia móvil 1.png');
+  fs.writeFileSync(shot, 'png');
+  assert.deepEqual(checkReply(`### DIS — All good\n\n**Runtime evidence:** captura ${shot} de la pantalla.`, { bases: [app] }), []);
+});
+
+test('hook: SvelteKit route files get their reply checked', () => {
+  const app = makeApp();
+  const file = path.join(app, 'src/routes/+page.svelte');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '<PrimaryButton label={x} />\n');
+  const session = newSession();
+  hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, tool_input: { file_path: file, new_string: '<PrimaryButton label={x} />' } });
+  const stop = hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' });
+  assert.equal(stop?.decision, 'block');
+  assert.match(stop.reason, /Checkout\.svelte/);
+});
+
+test('hook: a broken lint.json is reported and never stops the checks', () => {
+  const app = makeApp();
+  const file = path.join(app, 'src/About.svelte');
+  const post = () => hook({ hook_event_name: 'PostToolUse', session_id: newSession(), cwd: app, tool_input: { file_path: file, new_string: 'x' } });
+  const config = path.join(app, '.design-intelligence/lint.json');
+  for (const [text, why] of [['{ "src": "src", }', /lint\.json is not valid/], ['{ "ignore": "routes" }', /"ignore" must be a list of text/]]) {
+    fs.writeFileSync(config, text);
+    assert.match(post()?.hookSpecificOutput.additionalContext ?? '', why);
+  }
+  fs.writeFileSync(config, '\uFEFF{ "src": "src" }');
+  assert.doesNotMatch(post()?.hookSpecificOutput.additionalContext ?? '', /lint\.json/);
+});
+
+test('hook: the procedure is not injected again after a reply passes', () => {
+  const app = makeApp();
+  const session = newSession();
+  const ui = { session_id: session, cwd: app, tool_input: { file_path: path.join(app, 'src/About.svelte'), new_string: 'x' } };
+  const brief = () => hook({ hook_event_name: 'PreToolUse', ...ui }).hookSpecificOutput.additionalContext;
+  assert.match(brief(), /DIS procedure for this UI task/);
+  hook({ hook_event_name: 'PostToolUse', ...ui });
+  const message = '### DIS — All good · No action needed\n\n**User visit:** Rosa, 61, wanted to read about the shop; she found it at the first look.';
+  assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: message }), null);
+  assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'A turn without UI edits.' }), null);
+  assert.doesNotMatch(brief(), /DIS procedure for this UI task/);
+});
+
+test('hook: a file renamed by a Codex patch is checked under its new name', () => {
+  const app = makeApp();
+  fs.writeFileSync(path.join(app, 'src/Info.svelte'), '<style>\n  p { color: #ff0000; }\n</style>\n');
+  const command = '*** Begin Patch\n*** Update File: src/Old.svelte\n*** Move to: src/Info.svelte\n+  p { color: #ff0000; }\n*** End Patch';
+  const post = hook({ hook_event_name: 'PostToolUse', session_id: newSession(), cwd: app, tool_name: 'apply_patch', tool_input: { command } }, ['--agent', 'codex']);
+  assert.match(post.hookSpecificOutput.additionalContext, /Info\.svelte:2 hex/);
+});
+
+test('installer: keeps the hooks a user added next to DIS, and the way each file is written', () => {
+  const home = tempDir('home');
+  const settings = path.join(home, '.claude', 'settings.json');
+  const md = path.join(home, '.claude', 'CLAUDE.md');
+  const read = () => JSON.parse(fs.readFileSync(settings, 'utf8'));
+  const commands = (event) => (read().hooks?.[event] ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  const mine = { type: 'command', command: 'echo mine' };
+  fs.mkdirSync(path.join(home, '.claude'));
+  fs.writeFileSync(settings, '\uFEFF{ "model": "x" }'); // as Windows PowerShell saves it
+  fs.writeFileSync(md, '# Mine\r\n\r\nBe brief.\r\n');
+  const first = installer(home);
+  assert.equal(first.status, 0, first.stderr);
+  assert.doesNotMatch(fs.readFileSync(md, 'utf8'), /[^\r]\n/, 'one line ending per file');
+
+  // The user adds a hook to a DIS group, and puts DIS next to one with another matcher.
+  const data = read();
+  data.hooks.Stop[0].hooks.push(mine);
+  data.hooks.PostToolUse[0].matcher = 'Bash';
+  data.hooks.PostToolUse[0].hooks.unshift(mine);
+  fs.writeFileSync(settings, JSON.stringify(data, null, 4));
+  installer(home);
+  assert.deepEqual(commands('Stop').map((c) => /dis-hook/.test(c)), [true, false]);
+  assert.deepEqual(read().hooks.PostToolUse.map((g) => [g.matcher, g.hooks.length]), [['Bash', 1], ['Edit|Write|MultiEdit', 1]]);
+
+  fs.writeFileSync(settings, JSON.stringify(read(), null, 4)); // another spacing is not an outdated install
+  assert.doesNotMatch(installer(home, '--check').stdout, /outdated/);
+
+  assert.equal(installer(home, '--uninstall').status, 0);
+  assert.deepEqual(commands('Stop'), ['echo mine']);
+  assert.deepEqual(commands('PostToolUse'), ['echo mine']);
+  assert.equal(fs.readFileSync(md, 'utf8'), '# Mine\r\n\r\nBe brief.\r\n');
+});
+
+test('the simulation report names every cell, so its tables can stack on a phone', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'templates/simulation-report.html'), 'utf8');
+  const tables = [...html.matchAll(/<table>[\s\S]*?<\/table>/g)].map((m) => m[0]);
+  assert.equal(tables.length, 3);
+  for (const table of tables) {
+    const [, ...columns] = [...table.matchAll(/<th scope="col">([^<]+)</g)].map((m) => m[1]);
+    for (const [row] of table.matchAll(/<tr><th scope="row">.*?<\/tr>/g)) assert.deepEqual([...row.matchAll(/<td data-label="([^"]+)"/g)].map((m) => m[1]), columns);
+    assert.doesNotMatch(table, /<td>/);
+  }
 });

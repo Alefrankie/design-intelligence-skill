@@ -43,6 +43,7 @@ const LEGACY = /\r?\n*<!-- design-intelligence:router -->[\s\S]*?<!-- \/design-i
 const BLOCK = `${OPEN}\n${fs.readFileSync(path.join(SKILL, 'global.md'), 'utf8').trim()}\n${CLOSE}`;
 const log = (status, what) => console.log(`${status.padEnd(9)} ${what}`);
 const exists = (p) => !!p && fs.existsSync(p);
+const ours = (hook) => HOOK_RE.test(hook.command ?? '');
 const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
 const uniq = (list) => [...new Map(list.filter(Boolean).map((p) => [norm(path.resolve(p)).toLowerCase(), path.resolve(p)])).values()];
 const dirs = (p) => (exists(p) ? fs.readdirSync(p, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(p, e.name)) : []);
@@ -52,31 +53,39 @@ const canonical = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object'
 
 function readJson(file) {
   const current = exists(file) ? fs.readFileSync(file, 'utf8') : '';
+  const json = current.replace(/^\uFEFF/, ''); // Windows PowerShell saves UTF-8 with a byte order mark
   try {
-    return { current, data: current.trim() ? JSON.parse(current) : {} };
+    return { current, data: json.trim() ? JSON.parse(json) : {} };
   } catch (e) {
     throw new Error(`${norm(file)} is not valid JSON (${e.message}). Fix or remove it and run this again.`);
   }
 }
 
+/** The line ending a file already uses, so DIS never leaves it with two. */
+const eolOf = (text) => (/^[^\n]*\r\n/.test(text) ? '\r\n' : '\n');
+
 /** Returns `text` with the DIS block in place of the old one (or appended) and the legacy router removed. */
 function withBlock(text) {
-  const clean = text.replace(LEGACY, '\n\n');
+  const eol = eolOf(text);
+  const block = BLOCK.replace(/\r?\n/g, eol);
+  const clean = text.replace(LEGACY, eol + eol);
   const start = clean.indexOf(OPEN);
   const end = clean.indexOf(CLOSE);
-  if (start >= 0 && end > start) return clean.slice(0, start) + BLOCK + clean.slice(end + CLOSE.length);
+  if (start >= 0 && end > start) return clean.slice(0, start) + block + clean.slice(end + CLOSE.length);
   const body = clean.trimEnd();
-  return body ? `${body}\n\n${BLOCK}\n` : `${BLOCK}\n`;
+  return body ? `${body}${eol}${eol}${block}${eol}` : `${block}${eol}`;
 }
 
 /** Returns `text` without the DIS block or the legacy router. */
 function withoutBlock(text) {
-  let clean = text.replace(LEGACY, '\n\n');
+  const eol = eolOf(text);
+  let clean = text.replace(LEGACY, eol + eol);
   const start = clean.indexOf(OPEN);
   const end = clean.indexOf(CLOSE);
-  if (start >= 0 && end > start) clean = clean.slice(0, start).trimEnd() + '\n\n' + clean.slice(end + CLOSE.length).trimStart();
+  if (start >= 0 && end > start) clean = clean.slice(0, start).trimEnd() + eol + eol + clean.slice(end + CLOSE.length).trimStart();
+  if (clean === text) return text; // nothing of DIS here: leave the file exactly as it is
   clean = clean.trim();
-  return clean ? `${clean}\n` : '';
+  return clean ? clean + eol : '';
 }
 
 function write(file, next, current) {
@@ -122,15 +131,22 @@ function link(at) {
   log(st ? 'relinked' : 'linked', `${norm(at)} -> ${norm(SKILL)}`);
 }
 
+/** Takes the DIS entries out of a list of hook groups; a group shared with the user's own hooks keeps those. */
+const withoutOurs = (groups) =>
+  groups.flatMap((g) => {
+    if (!(g.hooks ?? []).some(ours)) return [g];
+    const rest = g.hooks.filter((h) => !ours(h));
+    return rest.length ? [{ ...g, hooks: rest }] : [];
+  });
+
 /** Sets one DIS entry per event in a hooks file (Claude settings.json or Codex hooks.json), in place when present. */
 function hooks(file, want) {
   const { current, data } = readJson(file);
   if (UNINSTALL) {
-    const ours = (g) => (g.hooks ?? []).some((h) => HOOK_RE.test(h.command ?? ''));
-    const events = Object.keys(data.hooks ?? {}).filter((e) => (data.hooks[e] ?? []).some(ours));
+    const events = Object.keys(data.hooks ?? {}).filter((e) => (data.hooks[e] ?? []).some((g) => (g.hooks ?? []).some(ours)));
     if (!events.length) return current && log('clean', norm(file));
     for (const event of events) {
-      const groups = data.hooks[event].filter((g) => !ours(g));
+      const groups = withoutOurs(data.hooks[event]);
       if (groups.length) data.hooks[event] = groups;
       else delete data.hooks[event];
     }
@@ -143,19 +159,23 @@ function hooks(file, want) {
     fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
     return log('updated', norm(file));
   }
+  const before = canonical(data);
   data.hooks ??= {};
   for (const [event, { command, matcher, timeout, statusMessage }] of Object.entries(want)) {
     const groups = (data.hooks[event] ??= []);
     const entry = { type: 'command', command, timeout, ...(statusMessage && { statusMessage }) };
     const group = { ...(matcher && { matcher }), hooks: [entry] };
-    const at = groups.findIndex((g) => (g.hooks ?? []).some((h) => HOOK_RE.test(h.command ?? '')));
-    // Keep the position of an existing entry: Codex trusts hooks by their index. Agents may reorder the keys of
-    // settings.json when they save it; an entry that differs only in key order is left as it is.
-    if (at >= 0) { if (canonical(groups[at]) !== canonical(group)) groups[at] = group; }
-    else groups.push(group);
-    // Drop any further duplicates left by older installers.
-    data.hooks[event] = groups.filter((g, i) => i === (at >= 0 ? at : groups.length - 1) || !(g.hooks ?? []).some((h) => HOOK_RE.test(h.command ?? '')));
+    // Keep the position of an existing entry: Codex trusts hooks by their index. A group the user shares with DIS keeps
+    // its matcher and the user's hooks; when that matcher is not the one DIS needs, DIS moves to a group of its own.
+    const at = groups.findIndex((g) => (g.hooks ?? []).some(ours) && (g.hooks.every(ours) || (g.matcher ?? '') === (matcher ?? '')));
+    let placed = false;
+    const shared = at >= 0 && !groups[at].hooks.every(ours);
+    const next = shared ? { ...groups[at], hooks: groups[at].hooks.flatMap((h) => (!ours(h) ? [h] : placed ? [] : ((placed = true), [entry]))) } : group;
+    // Older installers left duplicates behind: only the entry kept here stays.
+    data.hooks[event] = at < 0 ? [...withoutOurs(groups), group] : groups.flatMap((g, i) => (i === at ? [next] : withoutOurs([g])));
   }
+  // Agents may reorder the keys or change the spacing of settings.json when they save it: that is not an outdated install.
+  if (current && canonical(data) === before) return log('ok', norm(file));
   write(file, JSON.stringify(data, null, 2) + '\n', current);
 }
 

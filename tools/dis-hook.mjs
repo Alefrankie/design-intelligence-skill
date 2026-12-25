@@ -204,25 +204,22 @@ if (event === 'Stop' || event === 'SubagentStop') {
     const base = new Set(state.baseline[f] ?? []);
     for (const x of lint(f, findApp(f))) if (!base.has(x.key)) lintOpen.push({ ...x, rule: ruleOf(x) ?? x.rule });
   }
-  const siblings = apps.flatMap((app) => {
-    const cfg = loadConfig(app);
-    const ui = walk(path.join(app, cfg.src)).filter((f) => uiContext(f));
-    return findSiblings(ui, files, state.ids);
-  });
   // Only failing rules are reported, so only rules dis-lint still flags must appear.
   const required = [...new Set(lintOpen.map((f) => f.rule).filter(Boolean))];
   const bases = [...new Set([cwd, ...apps, ...files.map((f) => path.dirname(f))])];
-  const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, siblings, visit: true, since: state.since });
+  const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, visit: true, since: state.since });
   if (!problems.length) {
     fs.rmSync(stateFile, { force: true });
     process.exit(0);
   }
 
+  // Siblings are advice for the next attempt, never a reason to block: they are searched only when there is one.
   const list = problems.map((p) => `- ${p}`).join('\n');
   if (state.blocks >= MAX_BLOCKS || state.total >= MAX_TOTAL) {
     saveState({ files: [], baseline: {}, ids: [], blocks: 0, total: state.total }); // keep the session count
     out({ systemMessage: `DIS: the reply still fails its checklist after ${MAX_BLOCKS} attempts. Treat its claims as unverified:\n${list}` });
   }
+  const siblings = apps.flatMap((app) => findSiblings(walk(path.join(app, loadConfig(app).src)), files, state.ids));
   state.blocks++;
   state.total++;
   saveState(state);

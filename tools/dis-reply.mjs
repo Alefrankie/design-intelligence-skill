@@ -259,12 +259,13 @@ export function findSiblings(uiFiles, touched, ids, { limit = 6, maxSpread = 8 }
   const touchedSet = new Set(touched.map((f) => norm(path.resolve(f)).toLowerCase()));
   const others = uiFiles.filter((f) => !touchedSet.has(norm(path.resolve(f)).toLowerCase())).slice(0, 3000);
   const bodies = others.map((f) => [f, fs.readFileSync(f, 'utf8')]);
+  // One pass per file for every identifier at once. Framework file names such as `+page` are not identifiers.
+  const words = [...new Set(ids)].filter((id) => /^\w+$/.test(id));
+  if (!words.length) return [];
+  const any = new RegExp(`\\b(?:${words.join('|')})\\b`, 'g');
+  const usedBy = new Map();
+  for (const [f, body] of bodies) for (const id of new Set(body.match(any))) usedBy.set(id, [...(usedBy.get(id) ?? []), f]);
   const score = new Map();
-  for (const id of ids) {
-    const re = new RegExp(`\\b${id}\\b`);
-    const users = bodies.filter(([, b]) => re.test(b)).map(([f]) => f);
-    if (!users.length || users.length > maxSpread) continue;
-    for (const f of users) score.set(f, (score.get(f) ?? 0) + 1);
-  }
+  for (const users of usedBy.values()) if (users.length <= maxSpread) for (const f of users) score.set(f, (score.get(f) ?? 0) + 1);
   return [...score.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([f]) => f);
 }

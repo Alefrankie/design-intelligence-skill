@@ -40,9 +40,11 @@ Give each one a line: name, age, situation, **goal in their words**, device, and
 ## 3. Use the app as each of them
 
 - Write one script per person with [`tools/dis-persona.mjs`](tools/dis-persona.mjs). Start where that person starts: the sign-up page, a link, a notification. Do not jump to an address they could not know.
+- Give the ones who need it `largeText: true` (200% text on every page) or `slow: true` (poor mobile connection and slow processor), and look at what they see while they wait.
 - Go through the visible controls. When something needs two attempts, note it: it is a finding.
 - Take a screenshot at every moment they would judge the app, and look at the screenshots. Do not report from the page's text alone.
-- **Measure what they feel:** how much of the first useful content shows without scrolling, how many screens down their own post is, how many results a search gives, taps to finish, notifications after a day.
+- **Measure what they feel:** how much of the first useful content shows without scrolling, how many screens down their own post is, how many results a search gives, taps to finish, notifications after a day, milliseconds until a page loads (`go` returns them).
+- Read what `done()` returns: errors, failed requests, links that left the test app (blocked), and data sent outside this machine, which means the test copy is still connected to something real.
 - For the second and third day, move the dates in the copied database, then open the app again with the same session.
 - Let each person try to reach their goal and stop where they would really stop. Note what they liked too.
 - When something fails, repeat it once and rule out your own script before calling it a defect.

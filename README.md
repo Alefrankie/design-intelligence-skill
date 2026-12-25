@@ -176,6 +176,7 @@ Ask your agent something like *"simulate several users of this app and tell me w
 node --test tests/                            # installer, hook, lint, drafts, reply and capture analysis
 powershell -File tests/capture-scenarios.ps1  # live window capture scenarios (Windows)
 node tests/overlay-scenarios.mjs --app <dir>  # popup check in a browser (an app with Playwright)
+node tests/persona-scenarios.mjs --app <dir>  # user simulation helpers in a browser (an app with Playwright)
 ```
 
 ## Project layout

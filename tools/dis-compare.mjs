@@ -194,6 +194,11 @@ function page({ before, after, size: [width, height], heightBefore, zones, rowOf
   };
   const percent = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: share < 0.01 ? 2 : 0 }).format(Math.max(share, 0.0001));
   const surprises = zones.filter((z) => !expected(z)).length;
+  // The line goes around what moved, not over its last row.
+  const outside = ([x, y, w, h], room = 8) => {
+    const [x0, y0] = [Math.max(0, x - room), Math.max(0, y - room)];
+    return [x0, y0, Math.min(width, x + w + room) - x0, Math.min(height, y + h + room) - y0];
+  };
   const distance = ({ by, about }) => say(by > 0 ? t.lower : t.higher, Math.abs(by), { about: about ? t.about : '' });
   const shown = zones.slice(0, 6);
   // The number goes beside its frame, on the side with room, or inside a frame as wide as the screen.
@@ -250,6 +255,7 @@ section:target h2{text-decoration:underline;text-decoration-thickness:2px;text-u
 .frame.at-left b{right:auto;left:calc(100% + 4px)}
 .frame.within b{right:auto;left:0;top:0}
 .moved b{position:absolute;right:0;bottom:0;padding:0 .5em;font-size:.8rem;font-weight:500;line-height:1.6;color:var(--text);background:var(--ground)}
+.moved.below b{top:100%;bottom:auto;margin-top:2px}
 .moved{position:absolute;outline:2px dashed var(--mark);outline-offset:-1px;box-shadow:0 0 0 1px var(--ground)}
 a.frame:focus-visible{outline:3px solid var(--text);outline-offset:6px}
 @media (forced-colors:active){.frame{outline:2px solid LinkText;outline-offset:2px}.shot,.crop{forced-color-adjust:none}}
@@ -265,7 +271,7 @@ a.frame:focus-visible{outline:3px solid var(--text);outline-offset:6px}
 </header>
 <div class="pair">
   <figure><figcaption>${t.before}</figcaption><div class="screen"><div class="shot" role="img" aria-label="${t.before}" style="aspect-ratio:${width}/${heightBefore};background-image:var(--before)"></div></div></figure>
-  <figure><figcaption>${t.after}</figcaption><div class="screen"><div class="shot" role="img" aria-label="${t.after}" style="aspect-ratio:${width}/${height};background-image:var(--after)"></div>${moved.map((m) => { const [x, y, w, h] = m.zone; return `<span class="moved" style="left:${(x / width) * 100}%;top:${(y / height) * 100}%;width:${(w / width) * 100}%;height:${(h / height) * 100}%"><b>${distance(m)}</b></span>`; }).join('')}${zones.map(frame).join('')}</div></figure>
+  <figure><figcaption>${t.after}</figcaption><div class="screen"><div class="shot" role="img" aria-label="${t.after}" style="aspect-ratio:${width}/${height};background-image:var(--after)"></div>${moved.map((m) => { const [x, y, w, h] = outside(m.zone); return `<span class="moved${y + h < height * 0.94 ? ' below' : ''}" style="left:${(x / width) * 100}%;top:${(y / height) * 100}%;width:${(w / width) * 100}%;height:${(h / height) * 100}%"><b>${distance(m)}</b></span>`; }).join('')}${zones.map(frame).join('')}</div></figure>
 </div>
 <div class="areas">
 ${shown.map((z, i) => `<section id="area-${i + 1}"${z[2] > 420 ? ' class="wide"' : ''}>

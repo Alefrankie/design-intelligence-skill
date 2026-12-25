@@ -2,28 +2,15 @@
 
 Always-on design rules for AI coding agents that edit user interfaces.
 
-DIS keeps every UI change an agent makes consistent with two things at once: the art direction you approved for the app, and a baseline of premium execution. It works in any project and on any platform (web, Rust/GPUI, SwiftUI, Jetpack Compose, Flutter, WinUI…), with Claude Code, Codex and Gemini/Antigravity, and it stays out of the way for backend, data and tooling work.
+You ask for a change as usual. The agent follows the art direction you approved, reuses the colours and components your app already has, looks at the result in the running app, and fixes what it finds before it answers. You do not have to ask for good design each time.
 
-## How it works
+![A page that compares a list of orders before and after a change: it frames the new notice and the new status, and says that the rest only moved about 78 px lower.](docs/before-after.png)
 
-- **A tiny always-loaded trigger.** Only [`global.md`](global.md) (about 90 words) is added to each agent's user-level instructions. It tells the agent to apply DIS to UI work and to ignore it otherwise.
-- **The full procedure loads on demand.** [`SKILL.md`](SKILL.md) (workflow), [`rules.md`](rules.md) (the checklist) and [`procedure.md`](procedure.md) are read only when a task touches the UI. The hook injects the procedure at the first UI edit of a session.
-- **Per-app direction.** Each app keeps a `.design-intelligence/` folder with `direction.md` (the accepted art direction and the preferences you confirmed in conversation) and `components.md` (the shared components to reuse). Agents follow it instead of asking again.
-- **DIS judges, others support.** When Impeccable or another design skill makes a screen, DIS reviews it first and then consults `unslop-anything`, [`unslop`](https://github.com/heydamir/unslop) by Damir Sokolovsky and the Impeccable detector, if installed. DIS decides which findings count ([`judges.md`](judges.md)).
-- **Mechanical enforcement.** A Claude Code / Codex hook lints every UI edit against a baseline, reports only the findings the edit introduced, and, at the end of the turn, validates that the reply ends with a DIS report of what was fixed and what is still open, backed by real evidence (`file:line` references that exist, runtime captures from this session, sibling files accounted for).
+*One of the things you get: what changed on a screen, told apart from what only moved.*
 
-The [rules](rules.md) cover design judgment, process, system consistency and tokens, copy, accessibility (contrast, keyboard, names, target size, text scaling), platform conventions and locale formats, layout, navigation, loading, empty and error states, motion, overlays and menus, lists and trees, forms, and how to verify each of them in the running app.
+It works with Claude Code, Codex and Gemini/Antigravity, on any platform (web, Rust/GPUI, SwiftUI, Jetpack Compose, Flutter, WinUI…), and stays out of the way for backend, data and tooling work.
 
-## Platform support
-
-| | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| Install, rules, hook, lint | ✓ | ✓ | ✓ |
-| Runtime capture: `shot` (window screenshot) | ✓ | ✓ needs the Screen Recording permission | – |
-| Runtime capture: `frames` (motion, focus, stability) | ✓ | – | – |
-| Before and after: `compare` (two captures or PNGs) | ✓ | ✓ | ✓ |
-
-Where a capture is not available, the rules that need it are reported as unverified instead of being claimed.
+[Install](#install) · [Using it in an app](#using-it-in-an-app) · [User simulation](#user-simulation) · [Checking every commit](#checking-every-commit) · [Tools](#tools) · [How it works](#how-it-works)
 
 ## Requirements
 
@@ -99,7 +86,7 @@ If a tool gives each agent account its own config folder, list those folders in 
 
 ## Using it in an app
 
-The first time an agent works on the UI of an app without a direction record, DIS asks it to establish one: summarize the existing visual system or present alternatives, let you choose, and save the result to `.design-intelligence/direction.md`:
+Ask your agent for any change to the interface, in your own words. The first time it works on an app without a direction record, DIS asks it to establish one: summarize the existing visual system or present alternatives, let you choose, and save the result to `.design-intelligence/direction.md`:
 
 ```yaml
 ---
@@ -124,6 +111,44 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 **User visit:** Rosa, 61, large text, wanted to resend a failed message. She found Retry at the first look and it was sent.
 ```
 
+## User simulation
+
+Ask your agent something like *"simulate several users of this app and tell me what annoys them"*. It follows [`simulation.md`](simulation.md): it invents six to ten people from the app's audience, uses a test copy of the app as each of them in a real browser, and writes a report with what happened, screenshots, measurements and who would come back. After you change something, ask it to repeat the simulation to compare.
+
+You do not have to ask for the small version: after every UI change, DIS uses the result once as one of the app's users, and the report says what happened to them (`User visit`). Someone whose problem cannot be fixed at once waits in `.design-intelligence/people/`; after the fix they try again, and once satisfied they are removed and someone new takes their place.
+
+It needs Playwright in the app.
+
+## Checking every commit
+
+The hook only sees what Claude Code and Codex edit. To check every commit of a repository, by hand or from any tool, run this inside it:
+
+```sh
+node ~/.agents/skills/design-intelligence-skill/tools/dis-check.mjs --install     # --uninstall removes it
+```
+
+A commit that adds findings stops and says how to fix them. The findings the app already had do not count, and `git commit --no-verify` skips the check once. Only apps with a `.design-intelligence/direction.md` are checked. If the repository already manages its hooks (Husky, Lefthook…), nothing is changed and you get the line to add.
+
+In GitHub Actions, each finding appears next to its line in the pull request:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  design:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: git clone --depth 1 https://github.com/Alefrankie/design-intelligence-skill.git "$RUNNER_TEMP/dis"
+      - run: node "$RUNNER_TEMP/dis/tools/dis-check.mjs" --base "origin/$GITHUB_BASE_REF"
+```
+
 ## Tools
 
 | Tool | What it does |
@@ -132,7 +157,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 | [`tools/dis-hook.mjs`](tools/dis-hook.mjs) | Claude Code / Codex hook: baseline lint before a UI edit, new findings after it, reply validation at the end of the turn. Blocks up to 3 times per batch of edits, then tells the user the reply is unverified. |
 | [`tools/dis-init.mjs`](tools/dis-init.mjs) | Reads an app that DIS does not know yet and drafts its design record: colours, type, themes, patterns and most used components, with the questions left to decide. Nothing counts until you accept it. |
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, values inside Tailwind classes such as `bg-[#fafafa]`, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. Says which of the app's tokens to use instead of a loose value. |
-| [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed, tells it from what only moved, and warns about changes outside the intended area. See [Platform support](#platform-support). |
+| [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none, ignoring what already moved on its own), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed, tells it from what only moved, and warns about changes outside the intended area. See [Platform support](#platform-support). |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final DIS report lists what is still open and that its evidence exists. Used by the hook. |
 | [`tools/dis-check.mjs`](tools/dis-check.mjs) | Before a commit or in a pull request: only the findings that change adds, whoever wrote it. See [Checking every commit](#checking-every-commit). |
 | [`tools/dis-people.mjs`](tools/dis-people.mjs) | The simulated people an app has not satisfied yet: repeats their visit after a fix, compares it with the first one, and removes them once they are happy. |
@@ -168,39 +193,26 @@ Configure it in `<app>/.design-intelligence/lint.json` (every key optional):
 
 In web markup, React and styles it asks for the catalog or a spacing token only when the app has them: a translation library or folder (`i18n`, `locales`, `messages`…), or `--space-*` tokens in `globalsCss`. A line ending in `dis-lint-ignore` is skipped.
 
-## Checking every commit
+## How it works
 
-The hook only sees what Claude Code and Codex edit. To check every commit of a repository, by hand or from any tool, run this inside it:
+- **A tiny always-loaded trigger.** Only [`global.md`](global.md) (about 90 words) is added to each agent's user-level instructions. It tells the agent to apply DIS to UI work and to ignore it otherwise.
+- **The full procedure loads on demand.** [`SKILL.md`](SKILL.md) (workflow), [`rules.md`](rules.md) (the checklist) and [`procedure.md`](procedure.md) are read only when a task touches the UI. The hook injects the procedure at the first UI edit of a session.
+- **Per-app direction.** Each app keeps a `.design-intelligence/` folder with `direction.md` (the accepted art direction and the preferences you confirmed in conversation) and `components.md` (the shared components to reuse). Agents follow it instead of asking again.
+- **DIS judges, others support.** When Impeccable or another design skill makes a screen, DIS reviews it first and then consults `unslop-anything`, [`unslop`](https://github.com/heydamir/unslop) by Damir Sokolovsky and the Impeccable detector, if installed. DIS decides which findings count ([`judges.md`](judges.md)).
+- **Mechanical enforcement.** A Claude Code / Codex hook lints every UI edit against a baseline, reports only the findings the edit introduced, and, at the end of the turn, validates that the reply ends with a DIS report of what was fixed and what is still open, backed by real evidence (`file:line` references that exist, runtime captures from this session, sibling files accounted for).
 
-```sh
-node ~/.agents/skills/design-intelligence-skill/tools/dis-check.mjs --install     # --uninstall removes it
-```
+The [rules](rules.md) cover design judgment, process, system consistency and tokens, copy, accessibility (contrast, keyboard, names, target size, text scaling), platform conventions and locale formats, layout, navigation, loading, empty and error states, motion, overlays and menus, lists and trees, forms, and how to verify each of them in the running app.
 
-A commit that adds findings stops and says how to fix them. The findings the app already had do not count, and `git commit --no-verify` skips the check once. Only apps with a `.design-intelligence/direction.md` are checked. If the repository already manages its hooks (Husky, Lefthook…), nothing is changed and you get the line to add.
+## Platform support
 
-In GitHub Actions, each finding appears next to its line in the pull request:
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Install, rules, hook, lint | ✓ | ✓ | ✓ |
+| Runtime capture: `shot` (window screenshot) | ✓ | ✓ needs the Screen Recording permission | – |
+| Runtime capture: `frames` (motion, focus, stability) | ✓ | – | – |
+| Before and after: `compare` (two captures or PNGs) | ✓ | ✓ | ✓ |
 
-```yaml
-on: pull_request
-permissions:
-  contents: read
-jobs:
-  design:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-      - run: git clone --depth 1 https://github.com/Alefrankie/design-intelligence-skill.git "$RUNNER_TEMP/dis"
-      - run: node "$RUNNER_TEMP/dis/tools/dis-check.mjs" --base "origin/$GITHUB_BASE_REF"
-```
-
-## User simulation
-
-Ask your agent something like *"simulate several users of this app and tell me what annoys them"*. It follows [`simulation.md`](simulation.md): it invents six to ten people from the app's audience, uses a test copy of the app as each of them in a real browser, and writes a report with what happened, screenshots, measurements and who would come back. After you change something, ask it to repeat the simulation to compare. You do not have to ask for the small version: after every UI change, DIS uses the result once as one of the app's users, and the report says what happened to them (`User visit`). Someone whose problem cannot be fixed at once waits in `.design-intelligence/people/`; after the fix they try again, and once satisfied they are removed and someone new takes their place. It needs Playwright in the app.
+Where a capture is not available, the rules that need it are reported as unverified instead of being claimed.
 
 ## Tests
 
@@ -224,6 +236,7 @@ install.sh      installer for macOS / Linux (wraps tools/install.mjs)
 install.ps1     installer for Windows (wraps tools/install.mjs)
 tools/          installer, hook, linter, design record drafts, commit check, capture (capture-win.ps1, capture-mac.js) and comparison, simulation helpers and reply checks
 templates/      report of a user simulation
+docs/           the picture in this README
 tests/          node:test suite and capture scenarios
 ```
 

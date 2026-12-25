@@ -121,8 +121,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 **Needs attention**
 - **Anchored input (unverified):** the short-window steps need a phone build, which cannot run on this machine → *run them on a device*.
 
-**Siblings checked (2):** unchanged after the edit — `chrome.rs`, `selector_panel.rs`.
-**Runtime evidence:** screenshot of the composer at 900x600 after sending; or "none gathered" and why.
+**User visit:** Rosa, 61, large text, wanted to resend a failed message. She found Retry at the first look and it was sent.
 ```
 
 ## Tools

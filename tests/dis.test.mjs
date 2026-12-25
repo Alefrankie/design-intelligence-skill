@@ -840,3 +840,16 @@ test('hook: a repeated block does not repeat the instructions', () => {
   assert.match(second, /attempt 2\/3/);
   assert.ok(second.length < first.length / 2, `${second.length} of ${first.length}`);
 });
+
+test('the direction record is read as the documentation writes it', async () => {
+  const { checkDirection } = await import('../tools/dis-lint.mjs');
+  const app = makeApp();
+  const example = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').match(/```yaml\n([\s\S]*?)```/)[1];
+  fs.writeFileSync(path.join(app, 'docs/decisions/DR-0012-visual-direction.md'), '---\nstatus: accepted\n---\n');
+  const check = (text) => {
+    fs.writeFileSync(path.join(app, '.design-intelligence/direction.md'), text);
+    return checkDirection(app).map((f) => f.msg).join();
+  };
+  assert.equal(check(example), '', 'the example in the README, comments included');
+  assert.match(check('---\ndecision:\naccepted:\ncomponents: components.md\n---\n'), /once the user accepts the direction/, 'an empty value is not the next line');
+});

@@ -392,14 +392,15 @@ export function checkConfig(app) {
 export function checkDirection(app) {
   const file = path.join(app, '.design-intelligence', 'direction.md');
   const fail = (msg) => [{ file, line: 1, rule: 'direction', msg: RULES.direction + msg }];
-  if (!fs.existsSync(file)) return fail('missing .design-intelligence/direction.md.');
+  if (!fs.existsSync(file)) return fail('missing .design-intelligence/direction.md. Draft it from the code with tools/dis-init.mjs, then agree on it with the user.');
   const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '').replace(/\r\n/g, '\n');
   const fm = text.match(/^---\n([\s\S]*?)\n---/);
   if (!fm) return fail('no frontmatter; add `decision:` (record id or path) and `accepted:` (YYYY-MM-DD).');
-  const get = (k) => fm[1].match(new RegExp(`^${k}:\\s*(.+)$`, 'm'))?.[1].trim().replace(/^["']|["']$/g, '');
+  // A value ends at its line, and a ` # comment` after it is not part of it.
+  const get = (k) => fm[1].match(new RegExp(`^${k}:[ \\t]*(.*)$`, 'm'))?.[1].replace(/(^|\s)#.*$/, '').trim().replace(/^["']|["']$/g, '');
   const decision = get('decision');
   const accepted = get('accepted');
-  if (!decision || !accepted) return fail('frontmatter needs `decision:` and `accepted:`.');
+  if (!decision || !accepted) return fail('`decision:` (record id or path) and `accepted:` (YYYY-MM-DD) are filled in once the user accepts the direction.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(accepted)) return fail(`accepted "${accepted}" is not YYYY-MM-DD.`);
   // Resolve the decision record: a path relative to the app, or an id found in a decisions/ folder above it.
   let rec = path.resolve(app, decision);

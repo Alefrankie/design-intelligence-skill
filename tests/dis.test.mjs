@@ -667,3 +667,51 @@ test('dis-lint command: help, wrong use and a readable report', () => {
   assert.match(r.stdout, /^ {2}src\/About\.svelte:2 {2}#ff0000$/m);
   assert.match(r.stdout, /2 findings in 1 file, 5 files checked/);
 });
+
+test('compare: frames what changed and tells the expected from the unexpected', async () => {
+  const { changedZones, compare, encodePng: encode } = await import('../tools/dis-compare.mjs');
+  const { decodePng } = await import('../tools/dis-capture.mjs');
+  const dir = tempDir('app');
+  const image = (name, rects, width = 200) => {
+    const data = Buffer.alloc(width * 120 * 3, 0xf0);
+    for (const [x, y, w, h] of rects) for (let r = y; r < y + h; r++) data.fill(0x20, (r * width + x) * 3, (r * width + x + w) * 3);
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, encode({ width, height: 120, data }));
+    return file;
+  };
+  const before = image('antes.png', [[10, 10, 40, 10]]);
+  const after = image('después.png', [[10, 10, 60, 10], [150, 90, 12, 12]]);
+  const { share, zones } = changedZones(decodePng(fs.readFileSync(before)), decodePng(fs.readFileSync(after)));
+  assert.deepEqual(zones, [[50, 10, 20, 10], [150, 90, 12, 12]]);
+  assert.equal(share, (200 + 144) / (200 * 120));
+
+  const m = compare({ before, after, out: dir, expect: [[0, 0, 100, 40]], lang: 'es' });
+  assert.match(m.verdicts.change, /^1\.4|^1% of the screen in 2 area/);
+  assert.match(m.verdicts.outside, /^1 area\(s\) changed outside what was expected: 150,90,12,12$/);
+  const html = fs.readFileSync(m.page, 'utf8');
+  assert.match(html, /<html lang="es">[\s\S]*en 2 zonas\.[\s\S]*1 zona cambió fuera de lo previsto\./);
+  assert.equal(html.match(/data:image\/png/g).length, 2, 'each capture is embedded once');
+  const side = decodePng(fs.readFileSync(m.files[0]));
+  assert.deepEqual([side.width, side.height], [416, 120]);
+
+  assert.match(compare({ before, after: before, out: dir }).verdicts.change, /^none/);
+  assert.throws(() => compare({ before, after: image('wide.png', [], 210), out: dir }), /different sizes \(200x120 and 210x120\)/);
+});
+
+test('capture: refuses input that would never reach the window', () => {
+  if (!['win32', 'darwin'].includes(process.platform)) return;
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-capture.mjs'), ...args], { encoding: 'utf8' });
+  for (const [args, why] of [[['--key', 'a', '--duration', '100'], /must be longer than --at/], [['--click', '12'], /--click is x,y/], [['--duration', 'long'], /are milliseconds/]]) {
+    const r = run('frames', '--pid', '1', ...args);
+    assert.equal(r.status, 2);
+    assert.match(r.stdout, why);
+  }
+});
+
+test('installer: --check ends by saying where things stand', () => {
+  const home = tempDir('home');
+  fs.mkdirSync(path.join(home, '.claude'));
+  assert.match(installer(home, '--check').stdout, /[1-9]\d* to fix: run the installer/);
+  installer(home);
+  assert.match(installer(home, '--check').stdout, /Everything is installed and up to date\./);
+});

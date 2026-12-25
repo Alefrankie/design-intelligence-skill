@@ -20,6 +20,7 @@ The [rules](rules.md) cover design judgment, process, system consistency and tok
 | Install, rules, hook, lint | ✓ | ✓ | ✓ |
 | Runtime capture: `shot` (window screenshot) | ✓ | ✓ needs the Screen Recording permission | – |
 | Runtime capture: `frames` (motion, focus, stability) | ✓ | – | – |
+| Before and after: `compare` (two captures or PNGs) | ✓ | ✓ | ✓ |
 
 Where a capture is not available, the rules that need it are reported as unverified instead of being claimed.
 
@@ -87,8 +88,8 @@ If a tool gives each agent account its own config folder, list those folders in 
 | Message | What to do |
 | --- | --- |
 | `DIS needs Node.js 26 or later` | Install or switch to Node.js 26+ (`node --version`) and run the installer again. |
-| `No agent configuration found` | Run Claude Code, Codex or Gemini CLI once, then run the installer again. |
 | `running scripts is disabled on this system` | Windows blocks scripts by default. Use the install command above as written: `-ExecutionPolicy Bypass` allows this one run and changes no setting. |
+| `No agent configuration found` | Run Claude Code, Codex or Gemini CLI once, then run the installer again. |
 | `conflict … is another installation` | Another copy of DIS is linked there. Remove that copy (or run its own `--uninstall`) and install again. |
 | `… is not valid JSON` | That `settings.json` or `hooks.json` has a syntax error. Fix it, then run the installer again. |
 | The agent ignores DIS | Restart the agent; in Codex, trust the hooks in `/hooks`. Then check `./install.sh --check`. |
@@ -130,7 +131,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 | [`tools/install.mjs`](tools/install.mjs) | The installer behind `install.sh` and `install.ps1`: `--check`, `--uninstall`. |
 | [`tools/dis-hook.mjs`](tools/dis-hook.mjs) | Claude Code / Codex hook: baseline lint before a UI edit, new findings after it, reply validation at the end of the turn. Blocks up to 3 times per batch of edits, then tells the user the reply is unverified. |
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. |
-| [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. See [Platform support](#platform-support). |
+| [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed and warns about changes outside the intended area. See [Platform support](#platform-support). |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final `DIS checklist` is complete and that its evidence exists. Used by the hook. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
 
@@ -165,6 +166,7 @@ Ask your agent something like *"simulate several users of this app and tell me w
 ```sh
 node --test tests/                            # installer, hook, lint, reply and capture analysis
 powershell -File tests/capture-scenarios.ps1  # live window capture scenarios (Windows)
+node tests/overlay-scenarios.mjs --app <dir>  # popup check in a browser (an app with Playwright)
 ```
 
 ## Project layout
@@ -177,7 +179,7 @@ procedure.md    injected by the hook at the first UI edit of a session
 global.md       the always-loaded trigger written into agent instructions
 install.sh      installer for macOS / Linux (wraps tools/install.mjs)
 install.ps1     installer for Windows (wraps tools/install.mjs)
-tools/          installer, hook, linter, capture (capture-win.ps1, capture-mac.js), simulation helpers and reply checks
+tools/          installer, hook, linter, capture (capture-win.ps1, capture-mac.js) and comparison, simulation helpers and reply checks
 templates/      report of a user simulation
 tests/          node:test suite and capture scenarios
 ```

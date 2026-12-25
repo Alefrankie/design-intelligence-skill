@@ -5,12 +5,16 @@
 //
 //   node dis-capture.mjs shot   --pid <pid> | --window <title or process text>
 //   node dis-capture.mjs frames --pid <pid> [--duration 800] [--key "{TAB}" | --click x,y] [--at 150]
+//   node dis-capture.mjs compare <before> <after> [--expect x,y,w,h]... [--lang es]
 //
 // shot    one capture of the window (check it renders, compare with a board).
 // frames  a sequence of captures; with --key or --click it triggers the interaction itself at --at ms
 //         (SendKeys syntax: "{TAB}", "{ESC}", "^b"; click coordinates relative to the window).
 //         Without a trigger it measures stability: anything that changes on screen while nothing is done
 //         (--focus brings the window to the front first; frames are read from the screen, so it must be visible).
+// compare before and after of a change, from two manifests or PNGs of the same size, on any platform: a page for
+//         the user with what changed framed, and a verdict. With --expect (the area meant to change, repeatable) it
+//         also says what changed outside it (dis-compare.mjs).
 //
 // Writes the images and a manifest (dis-capture-<stamp>.json) to --out (default: <app>/.design-intelligence/evidence,
 // or the temp folder outside an app) and prints a summary. Cite the manifest in "Runtime evidence:"; the DIS hook
@@ -169,20 +173,63 @@ function arg(name, fallback) {
   return i >= 0 ? process.argv[i + 1] : fallback;
 }
 
-function main() {
-  const mode = process.argv[2];
-  if (!['shot', 'frames'].includes(mode)) {
-    console.log('Usage: dis-capture.mjs shot|frames --pid <pid> | --window <text> [--duration ms] [--key keys | --click x,y] [--at ms] [--out dir]');
+const evidenceDir = (app) => path.resolve(arg('out', app ? path.join(app, '.design-intelligence', 'evidence') : path.join(os.tmpdir(), 'dis-evidence')));
+
+/** Writes the manifest next to the images and prints what the agent cites. */
+function record(m, out, app) {
+  // Evidence is per machine and per session: keep it out of version control.
+  if (app && !fs.existsSync(path.join(out, '.gitignore'))) fs.writeFileSync(path.join(out, '.gitignore'), '*\n');
+  const stamp = (m.mode === 'compare' ? new Date().toISOString() : m.captured_at).replace(/[:.]/g, '-');
+  const manifest = path.join(out, `dis-capture-${stamp}.json`);
+  fs.writeFileSync(manifest, JSON.stringify(m, null, 2));
+  console.log(`manifest: ${manifest.replace(/\\/g, '/')}`);
+  if (m.window) console.log(`window: ${m.window.process} (pid ${m.window.pid}) "${m.window.title}" ${m.window.rect[2]}x${m.window.rect[3]}`);
+  if (m.page) console.log(`page: ${m.page.replace(/\\/g, '/')}`);
+  for (const f of m.files) console.log(`image: ${f.replace(/\\/g, '/')}`);
+  for (const [k, v] of Object.entries(m.verdicts)) console.log(`${k}: ${v}`);
+}
+
+async function mainCompare() {
+  const rest = process.argv.slice(3);
+  const files = rest.filter((a, i) => !a.startsWith('--') && !rest[i - 1]?.startsWith('--'));
+  const expect = rest.flatMap((a, i) => (a === '--expect' ? [rest[i + 1] ?? ''] : []));
+  if (files.length !== 2 || expect.some((e) => !/^\d+(,\d+){3}$/.test(e))) {
+    console.log('Usage: dis-capture.mjs compare <before> <after> [--expect x,y,w,h]... [--lang en|es] [--out dir]\nEach capture is a dis-capture manifest or a PNG.');
     process.exit(2);
   }
+  const { compare } = await import('./dis-compare.mjs');
+  const app = findApp(path.join(process.cwd(), 'any-file'));
+  const out = evidenceDir(app);
+  try {
+    record(compare({ before: files[0], after: files[1], out, expect: expect.map((e) => e.split(',').map(Number)), lang: arg('lang', Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2)) }), out, app);
+  } catch (e) {
+    console.log(JSON.stringify({ tool: 'dis-capture', error: e.message }));
+    process.exit(1);
+  }
+}
+
+function main() {
+  const mode = process.argv[2];
+  if (mode === 'compare') return mainCompare();
+  if (!['shot', 'frames'].includes(mode)) {
+    console.log('Usage: dis-capture.mjs shot|frames --pid <pid> | --window <text> [--duration ms] [--key keys | --click x,y] [--at ms] [--out dir]\n       dis-capture.mjs compare <before> <after> [--expect x,y,w,h]... [--lang en|es] [--out dir]');
+    process.exit(2);
+  }
+  const wrong = (why) => {
+    console.log(why);
+    process.exit(2);
+  };
+  const [duration, at] = [Number(arg('duration', 800)), Number(arg('at', 150))];
+  if (!(duration > 0) || !(at >= 0)) wrong('--duration and --at are milliseconds, such as --duration 800.');
+  if (arg('click') && !/^\d+,\d+$/.test(arg('click'))) wrong('--click is x,y inside the window, such as --click 120,48.');
+  if ((arg('key') || arg('click')) && duration <= at) wrong(`--duration (${duration}) must be longer than --at (${at}): the capture would end before the ${arg('key') ? 'key' : 'click'}.`);
   const backend = { win32: captureWin, darwin: captureMac }[process.platform];
   if (!backend) {
     console.log(JSON.stringify({ tool: 'dis-capture', error: `runtime capture is not implemented on ${process.platform}; report runtime rules as unverified` }));
     process.exit(3);
   }
   const app = findApp(path.join(process.cwd(), 'any-file')); // findApp starts from a file's folder
-
-  const out = path.resolve(arg('out', app ? path.join(app, '.design-intelligence', 'evidence') : path.join(os.tmpdir(), 'dis-evidence')));
+  const out = evidenceDir(app);
   const key = arg('key', '');
   const click = arg('click', '');
   const pid = Number(arg('pid', 0)) || 0;
@@ -198,23 +245,7 @@ function main() {
   }
   m.trigger = key ? `key ${key}` : click ? `click ${click}` : null;
   m.verdicts = analyse(m, { key, click });
-  // Evidence is per machine and per session: keep it out of version control.
-  if (app && !fs.existsSync(path.join(out, '.gitignore'))) fs.writeFileSync(path.join(out, '.gitignore'), '*\n');
-  const stamp = m.captured_at.replace(/[:.]/g, '-');
-  const manifest = path.join(out, `dis-capture-${stamp}.json`);
-  fs.writeFileSync(manifest, JSON.stringify(m, null, 2));
-  console.log(`manifest: ${manifest.replace(/\\/g, '/')}`);
-  console.log(`window: ${m.window.process} (pid ${m.window.pid}) "${m.window.title}" ${m.window.rect[2]}x${m.window.rect[3]}`);
-  for (const f of m.files) console.log(`image: ${f.replace(/\\/g, '/')}`);
-  for (const [k, v] of Object.entries(m.verdicts)) console.log(`${k}: ${v}`);
+  record(m, out, app);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]).toLowerCase() === fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase()) main();
-  const wrong = (why) => {
-    console.log(why);
-    process.exit(2);
-  };
-  const [duration, at] = [Number(arg('duration', 800)), Number(arg('at', 150))];
-  if (!(duration > 0) || !(at >= 0)) wrong('--duration and --at are milliseconds, such as --duration 800.');
-  if (arg('click') && !/^\d+,\d+$/.test(arg('click'))) wrong('--click is x,y inside the window, such as --click 120,48.');
-  if ((arg('key') || arg('click')) && duration <= at) wrong(`--duration (${duration}) must be longer than --at (${at}): the capture would end before the ${arg('key') ? 'key' : 'click'}.`);

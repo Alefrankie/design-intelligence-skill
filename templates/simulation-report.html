@@ -51,9 +51,13 @@ tbody th{font-weight:600}
 .yes{color:var(--color-text-success,light-dark(#1d5b2a,#a5dcae));background:var(--color-background-success,light-dark(#e4f3e6,#17391e))}
 .person{display:flex;flex-wrap:wrap;gap:20px;padding-top:24px;border-top:1px solid var(--line)}
 .person>div{flex:1 1 340px;min-width:0;display:grid;gap:12px;align-content:start}
+.person header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
 .person figure{flex:0 1 230px;min-width:min(180px,100%)}
+.person img{max-height:32rem;object-fit:contain;object-position:left top}
+@container (max-width:42rem){.person figure{flex-basis:100%}}
 img{max-width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:var(--radius)}
 figcaption{font-size:.88rem;padding-top:6px}
+a:focus-visible{outline:3px solid var(--text);outline-offset:3px}
 blockquote{font-size:1.08rem;font-style:italic;max-width:60ch}
 @media print{body{padding:0}.person,.table tr{break-inside:avoid}h2,h3{break-after:avoid}}
 </style>
@@ -99,12 +103,12 @@ blockquote{font-size:1.08rem;font-style:italic;max-width:60ch}
   <h2>One by one</h2>
   <article class="person">
     <div>
-      <h3>[Name, age. The moment they open the app]</h3>
+      <header><h3>[Name, age. The moment they open the app]</h3><span class="pill no">[Would not come back]</span></header>
       <blockquote>“[Invented quote]”</blockquote>
       <ul><li>[What happened, in order, one thing per line.]</li></ul>
       <p><strong>Liked:</strong> [what worked for them].</p>
     </div>
-    <figure><img src="[screenshot].jpg" alt="[What the screenshot shows]"><figcaption>[What to look at.]</figcaption></figure>
+    <figure><a href="[screenshot].jpg"><img src="[screenshot].jpg" alt="[What the screenshot shows]"></a><figcaption>[What to look at.]</figcaption></figure>
   </article>
 </section>
 

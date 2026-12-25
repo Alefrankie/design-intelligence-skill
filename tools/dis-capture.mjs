@@ -112,7 +112,7 @@ export function isBlank({ width, height, channels, data }) {
       if (alpha(i) > 0 && Math.abs(p[0] - first[0]) + Math.abs(p[1] - first[1]) + Math.abs(p[2] - first[2]) > 24) differ++;
     }
   }
-  return !total || differ / total < 0.001;
+  return !total || differ / total < 0.0002;
 }
 
 /** macOS: finds the window with capture-mac.js and captures it with screencapture (shot only). */
@@ -210,3 +210,11 @@ function main() {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]).toLowerCase() === fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase()) main();
+  const wrong = (why) => {
+    console.log(why);
+    process.exit(2);
+  };
+  const [duration, at] = [Number(arg('duration', 800)), Number(arg('at', 150))];
+  if (!(duration > 0) || !(at >= 0)) wrong('--duration and --at are milliseconds, such as --duration 800.');
+  if (arg('click') && !/^\d+,\d+$/.test(arg('click'))) wrong('--click is x,y inside the window, such as --click 120,48.');
+  if ((arg('key') || arg('click')) && duration <= at) wrong(`--duration (${duration}) must be longer than --at (${at}): the capture would end before the ${arg('key') ? 'key' : 'click'}.`);

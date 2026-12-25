@@ -13,6 +13,8 @@ param(
   [switch]$Focus
 )
 $ErrorActionPreference = 'Stop'
+# The default is the console's old code page, which breaks window titles and paths with accents.
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
@@ -32,7 +34,10 @@ public static class DisCap {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
   [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetDpiForSystem();
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -63,6 +68,15 @@ public static class DisCap {
     return best;
   }
 
+  /// True when what the keyboard types goes to this window or another of its process, such as a dialog it opened.
+  public static bool HasFocus(IntPtr h) { return Pid(GetForegroundWindow()) == Pid(h); }
+
+  /// Brings the window to the front. Windows may refuse, and then another window keeps the keyboard.
+  public static bool Focus(IntPtr h) {
+    for (int i = 0; i < 10 && !HasFocus(h); i++) { SetForegroundWindow(h); System.Threading.Thread.Sleep(30); }
+    return HasFocus(h);
+  }
+
   public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
 
   /// Client area inside the captured window image: [x, y, w, h].
@@ -90,13 +104,16 @@ public static class DisCap {
 
   public static Bitmap Grab(IntPtr h) {
     int[] r = Rect(h);
-    var bmp = new Bitmap(Math.Max(1, r[2]), Math.Max(1, r[3]), PixelFormat.Format32bppArgb);
+    // An app that ignores display scaling draws itself at 96 dpi and Windows enlarges it: do the same.
+    double scale = GetDpiForWindow(h) == 96 && GetDpiForSystem() > 96 ? 96.0 / GetDpiForSystem() : 1;
+    var bmp = new Bitmap(Math.Max(1, (int)(r[2] * scale)), Math.Max(1, (int)(r[3] * scale)), PixelFormat.Format32bppArgb);
     using (var g = Graphics.FromImage(bmp)) {
       IntPtr hdc = g.GetHdc();
       PrintWindow(h, hdc, 2); // PW_RENDERFULLCONTENT: captures DirectX and GPU-composed content
       g.ReleaseHdc(hdc);
     }
-    return bmp;
+    if (scale == 1) return bmp;
+    using (bmp) return new Bitmap(bmp, r[2], r[3]);
   }
 
   /// Fraction of sampled pixels that differ, and the bounding box of the change [x, y, w, h].
@@ -118,9 +135,20 @@ public static class DisCap {
     return new double[] { (double)changed / total, x0, y0, x1 - x0 + 2, y1 - y0 + 2 };
   }
 
-  public static bool Blank(Bitmap b) {
-    var d = Diff(b, new Bitmap(b.Width, b.Height, PixelFormat.Format32bppArgb));
-    return d[0] < 0.001;
+  /// True when the client area is one flat colour, whatever the colour: the window has not drawn its interface.
+  public static bool Blank(Bitmap b, int[] client) {
+    var area = Rectangle.Intersect(new Rectangle(client[0], client[1], client[2], client[3]), new Rectangle(0, 0, b.Width, b.Height));
+    area.Inflate(-2, -2); // the window border may blend into the edge
+    if (area.Width < 1 || area.Height < 1) return true;
+    var d = b.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    var row = new byte[area.Width * 4]; byte[] first = null; long differ = 0, total = 0;
+    for (int y = 0; y < area.Height; y += 2) {
+      Marshal.Copy(IntPtr.Add(d.Scan0, y * d.Stride), row, 0, row.Length);
+      if (first == null) first = new[] { row[0], row[1], row[2] };
+      for (int i = 0; i < row.Length; i += 8) { total++; if (Math.Abs(row[i] - first[0]) + Math.Abs(row[i + 1] - first[1]) + Math.Abs(row[i + 2] - first[2]) > 24) differ++; }
+    }
+    b.UnlockBits(d);
+    return differ < total * 0.0002;
   }
 
   public static void ClickAt(IntPtr h, int rx, int ry) {
@@ -130,8 +158,22 @@ public static class DisCap {
 }
 '@
 
+function Stop-Capture($why) { @{ error = $why } | ConvertTo-Json -Compress; exit 2 }
+
 $hwnd = [DisCap]::Find($ProcessId, $Match)
-if ($hwnd -eq [IntPtr]::Zero) { @{ error = 'window not found (it must be visible and not minimized)' } | ConvertTo-Json -Compress; exit 2 }
+if ($hwnd -eq [IntPtr]::Zero -and $ProcessId) {
+  # The process that was launched may only be the parent of the one with the window (npm, cargo run, a browser launcher).
+  $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate
+  $family = @($all | Where-Object { $_.ProcessId -eq $ProcessId })
+  for ($i = 0; $i -lt $family.Count -and $hwnd -eq [IntPtr]::Zero; $i++) {
+    $parent = $family[$i]
+    # Windows reuses process ids: a child is never older than its parent.
+    $children = @($all | Where-Object { $_.ParentProcessId -eq $parent.ProcessId -and $_.ProcessId -ne $parent.ProcessId -and $_.CreationDate -ge $parent.CreationDate })
+    foreach ($child in $children) { if ($hwnd -eq [IntPtr]::Zero) { $hwnd = [DisCap]::Find($child.ProcessId, '') } }
+    $family += $children
+  }
+}
+if ($hwnd -eq [IntPtr]::Zero) { Stop-Capture 'window not found (it must be visible and not minimized)' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $rect = [DisCap]::Rect($hwnd)
@@ -149,19 +191,24 @@ function Save($bmp, $name) {
 
 if ($Mode -eq 'shot') {
   $b = [DisCap]::Grab($hwnd)
-  $result.blank = [DisCap]::Blank($b)
+  $result.blank = [DisCap]::Blank($b, $result.window.client)
   $result.files = @(Save $b "shot-$stamp.png")
   $b.Dispose()
 } else {
   $frames = New-Object System.Collections.ArrayList
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $triggered = ($Key -eq '' -and $Click -eq '')
-  if (-not $triggered -or $Focus) { [void][DisCap]::SetForegroundWindow($hwnd); Start-Sleep -Milliseconds 120 }
-  if (-not [DisCap]::Unobscured($hwnd)) { @{ error = 'the window is covered by another window; frames are read from the screen, so bring it to the front (or use a test instance) and run again' } | ConvertTo-Json -Compress; exit 2 }
+  if (-not $triggered -or $Focus) {
+    if (-not [DisCap]::Focus($hwnd)) { Stop-Capture 'Windows did not bring the window to the front, so nothing was typed or clicked; leave the computer idle for a moment and run again' }
+    Start-Sleep -Milliseconds 120
+  }
+  if (-not [DisCap]::Unobscured($hwnd)) { Stop-Capture 'the window is covered by another window; frames are read from the screen, so bring it to the front (or use a test instance) and run again' }
   $sw.Restart()
   $prev = $null; $first = $null; $peak = $null; $peakChange = 0; $stats = @()
   while ($sw.ElapsedMilliseconds -lt $DurationMs) {
     if (-not $triggered -and $sw.ElapsedMilliseconds -ge $TriggerAtMs) {
+      # Keys go to whatever has the focus: never type into a window the user has just switched to.
+      if (-not [DisCap]::HasFocus($hwnd)) { Stop-Capture 'another window took the focus, so nothing was typed or clicked; run again' }
       if ($Key) { [System.Windows.Forms.SendKeys]::SendWait($Key) }
       if ($Click) { $xy = $Click.Split(','); [DisCap]::ClickAt($hwnd, [int]$xy[0], [int]$xy[1]) }
       $triggered = $true; $result.trigger_ms = $sw.ElapsedMilliseconds
@@ -183,7 +230,7 @@ if ($Mode -eq 'shot') {
   $result.files = $files
   $result.frames = $stats.Count + 1
   $result.frame_stats = $stats   # [ms, changed fraction vs previous frame, x, y, w, h of the change]
-  $result.blank = [DisCap]::Blank($prev)
+  $result.blank = [DisCap]::Blank($prev, $result.window.client)
   $first.Dispose(); $prev.Dispose()
 }
 $result | ConvertTo-Json -Depth 6 -Compress

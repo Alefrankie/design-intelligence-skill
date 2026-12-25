@@ -128,6 +128,7 @@ async function visit(app, names, base) {
     try {
       me = await sim.persona(who.name, options);
     } catch (e) {
+      fs.rmSync(who.shots, { recursive: true, force: true });
       throw new Stop(`${who.name} could not open a browser: ${e.message.trim()}`);
     }
     const before = read(who.record, null);

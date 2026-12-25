@@ -1081,6 +1081,8 @@ test('dis-people: a visit that could not start does not count against the person
   fs.writeFileSync(path.join(playwright, 'package.json'), '{"name":"@playwright/test","main":"index.js"}');
   fs.writeFileSync(path.join(playwright, 'index.js'), 'module.exports = { devices: {}, chromium: { launch: async () => ({ close: async () => {} }) } };');
   const visit = (base) => new Promise((done) => execFile(process.execPath, [path.join(ROOT, 'tools', 'dis-people.mjs'), '--app', app, 'visit', 'pedro', '--base', base], (error, _, stderr) => done([error?.code, stderr])));
+  const folders = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('dis-people-')).length;
+  const before = folders();
   const server = net.createServer((s) => s.on('error', () => {}).end()).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -1092,4 +1094,5 @@ test('dis-people: a visit that could not start does not count against the person
   assert.match(off[1], /nothing answers at http/);
   assert.match(wrong[1], /5173 is not an address/);
   assert.ok(!fs.existsSync(path.join(people, 'pedro.json')), 'nothing is recorded');
+  assert.equal(folders(), before, 'and no empty folder is left');
 });

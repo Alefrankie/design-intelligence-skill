@@ -147,7 +147,7 @@ function main() {
     if (files) console.log(`dis-check: nothing new in ${files} UI file${files === 1 ? '' : 's'}.`);
     return;
   }
-  report(findings, process.stdout.isTTY && !process.env.NO_COLOR);
+  report(findings, process.stdout.isTTY && !process.env.NO_COLOR, repo);
   if (process.env.GITHUB_ACTIONS) {
     // Shown next to the line in the pull request.
     const escape = (s) => s.replace(/%/g, '%25').replace(/\r?\n/g, '%0A');

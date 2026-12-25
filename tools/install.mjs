@@ -27,7 +27,7 @@ const args = process.argv.slice(2);
 const CHECK = args.includes('--check');
 const UNINSTALL = args.includes('--uninstall');
 if (args.some((a) => !['--check', '--uninstall'].includes(a)) || (CHECK && UNINSTALL)) {
-  console.error('Usage: node tools/install.mjs [--check | --uninstall]');
+  console.error(`install: cannot use ${args.join(' ')}\n\nUsage: node tools/install.mjs [--check | --uninstall]`);
   process.exit(2);
 }
 const SKILL = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
@@ -41,10 +41,12 @@ const OPEN = '<!-- design-intelligence:global -->';
 const CLOSE = '<!-- /design-intelligence:global -->';
 const LEGACY = /\r?\n*<!-- design-intelligence:router -->[\s\S]*?<!-- \/design-intelligence:router -->\r?\n*/g;
 const BLOCK = `${OPEN}\n${fs.readFileSync(path.join(SKILL, 'global.md'), 'utf8').trim()}\n${CLOSE}`;
+/** Paths as people read them: `~` for the home folder. */
+const short = (text) => text.replaceAll(`${norm(HOME)}/`, '~/');
 const pending = []; // what --check found missing or outdated
 const log = (status, what) => {
   if (['missing', 'broken', 'outdated', 'conflict'].includes(status)) pending.push(what);
-  console.log(`${status.padEnd(9)} ${what}`);
+  console.log(`${status.padEnd(9)} ${short(what)}`);
 };
 const exists = (p) => !!p && fs.existsSync(p);
 const ours = (hook) => HOOK_RE.test(hook.command ?? '');
@@ -205,7 +207,7 @@ function main() {
   const gemini = exists(path.join(HOME, '.gemini'));
 
   const mode = UNINSTALL ? 'uninstall' : CHECK ? 'check' : 'install';
-  console.log(`DIS ${mode} from ${norm(SKILL)}${exists(extraFile) ? ` (extra profiles from ${norm(extraFile)})` : ''}\n`);
+  console.log(`DIS ${mode} from ${short(norm(SKILL))}${exists(extraFile) ? ` (extra profiles from ${short(norm(extraFile))})` : ''}\n`);
 
   if (!claudeProfiles.length && !codexHomes.length && !gemini) {
     console.log('No agent configuration found (~/.claude, ~/.codex or ~/.gemini).');
@@ -253,7 +255,7 @@ function main() {
     if (claudeProfiles.length || codexHomes.length || gemini) console.log(pending.length ? `\n${pending.length} to fix: run the installer without ${process.platform === 'win32' ? '-Check' : '--check'}.` : '\nEverything is installed and up to date.');
   } else {
     if (!same(SKILL, HOME_LINK)) {
-      console.log(`\nThe hooks run from ${norm(SKILL)}: keep this folder where it is. If you move it, run this installer again.`);
+      console.log(`\nThe hooks run from ${short(norm(SKILL))}: keep this folder where it is. If you move it, run this installer again.`);
     }
     console.log('\nDone. Restart your agents so they load the new instructions and hooks.');
   }

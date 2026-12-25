@@ -731,8 +731,12 @@ test('dis-lint command: help, wrong use and a readable report', () => {
   assert.equal(r.status, 1);
   assert.equal(r.stdout.match(/Raw colour/g).length, 1, 'each explanation once');
   assert.match(r.stdout, /^hex \(2\)/m);
-  assert.match(r.stdout, /^ {2}src\/About\.svelte:2 {2}#ff0000 → no token is close$/m);
+  assert.match(r.stdout, /^ {2}src\/About\.svelte\n {4}:2 {2}#ff0000 → no token is close\n {4}:3 {2}#00ff00 → no token is close$/m);
   assert.match(r.stdout, /2 findings in 1 file, 5 files checked/);
+  fs.writeFileSync(path.join(app, 'src/About.svelte'), '<style>\n  p { color: #ff0000; }\n  b { color: #ff0000; }\n</style>\n');
+  assert.match(run().stdout, /^ {2}src\/About\.svelte:2, 3 {2}#ff0000 → no token is close$/m, 'the same problem is said once per file');
+  const away = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-lint.mjs'), '--app', app], { cwd: ROOT, encoding: 'utf8' }).stdout;
+  assert.match(away, /^In .+\n[\s\S]*^ {2}src\/About\.svelte:2, 3 /m, 'the folder is said once');
 });
 
 test('compare: frames what changed and tells the expected from the unexpected', async () => {
@@ -924,6 +928,13 @@ test('dis-init drafts the design record, and only the user can make it count', a
   assert.equal(again.status, 2);
   assert.match(again.stderr, /direction\.draft\.md already exists and is never overwritten/);
   assert.equal(run('--lang', 'fr').status, 2);
+});
+
+test('dis-init counts the font sizes written as Tailwind classes', () => {
+  const app = makeApp();
+  fs.writeFileSync(path.join(app, 'src/About.svelte'), '<p class="text-sm md:text-lg text-center">a</p>\n<b class="text-sm text-[13px] text-red-500">b</b>\n');
+  const draft = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-init.mjs'), '--app', app, '--dry-run'], { encoding: 'utf8' }).stdout;
+  assert.match(draft, /and 3 in Tailwind classes \(`text-sm`, `text-lg`, `text-\[13px\]`\)/);
 });
 
 test('dis-init takes the folder with most components as the shared one, never the tests', async () => {

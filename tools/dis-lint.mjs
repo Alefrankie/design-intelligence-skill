@@ -484,19 +484,24 @@ const USAGE = `Usage: node dis-lint.mjs --app <folder> [files...] [--all] [--ver
 
 Exit code: 0 clean, 1 findings, 2 the command could not run.`;
 
-/** Findings grouped by rule, the most frequent first, so each explanation is read once. */
-export function report(findings, color) {
+/**
+ * Findings grouped by rule, the most frequent first, so each explanation is read once; in each file, the lines with the
+ * same problem go together. Paths start at the current folder, or at `root` when that is somewhere else.
+ */
+export function report(findings, color, root) {
   const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
-  const near = (file) => {
-    const rel = norm(path.relative(process.cwd(), file));
-    return rel.startsWith('../') || path.isAbsolute(rel) ? norm(file) : rel;
-  };
-  const byRule = Map.groupBy(findings, (f) => f.rule);
-  for (const [rule, list] of [...byRule].sort((a, b) => b[1].length - a[1].length)) {
+  const here = norm(process.cwd());
+  const from = `${norm(root)}/`.toLowerCase().startsWith(`${here}/`.toLowerCase()) ? here : norm(root);
+  if (from !== here && findings.length) console.log(`In ${from}`);
+  for (const [rule, list] of [...Map.groupBy(findings, (f) => f.rule)].sort((a, b) => b[1].length - a[1].length)) {
     const fixed = RULES[rule].trim();
-    const own = list.map((f) => f.msg.slice(RULES[rule].length).trim());
     console.log(`\n${paint(1, `${rule} (${list.length})`)}  ${fixed}`);
-    list.forEach((f, i) => console.log(`  ${near(f.file)}:${f.line}${own[i] ? `  ${paint(2, own[i].replace(/^\((.*)\)$/s, '$1'))}` : ''}`));
+    for (const [file, found] of Map.groupBy(list, (f) => f.file)) {
+      const name = norm(path.relative(from, file));
+      const same = Map.groupBy(found, (f) => f.msg.slice(RULES[rule].length).trim().replace(/^\((.*)\)$/s, '$1'));
+      const rows = [...same].map(([detail, all]) => `${[...new Set(all.map((f) => f.line))].join(', ')}${detail ? `  ${paint(2, detail)}` : ''}`);
+      console.log(rows.length === 1 ? `  ${name}:${rows[0]}` : [`  ${name}`, ...rows.map((r) => `    :${r}`)].join('\n'));
+    }
   }
 }
 
@@ -524,7 +529,7 @@ function main() {
   if (args.includes('--all')) findings.push(...unusedComponents(app, cfg));
   if (args.includes('--verbose')) for (const f of linted) console.log(`checked  ${norm(path.relative(app, f))}`);
   if (!linted.length) console.log(`No UI files in ${norm(src)}. If the interface lives elsewhere, set "src" in .design-intelligence/lint.json.`);
-  report(findings, process.stdout.isTTY && !process.env.NO_COLOR);
+  report(findings, process.stdout.isTTY && !process.env.NO_COLOR, app);
   const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const where = new Set(findings.map((f) => f.file)).size;
   console.log(`${findings.length ? '\n' : ''}dis-lint: ${findings.length ? `${count(findings.length, 'finding')} in ${count(where, 'file')}` : 'no findings'}, ${count(linted.length, 'file')} checked. Layout, focus and motion need tools/dis-capture.mjs.`);

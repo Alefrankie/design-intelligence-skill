@@ -135,6 +135,10 @@ if (event === 'PreToolUse' || event === 'PostToolUse') {
     const brief = !state.briefed;
     state.briefed = true;
     saveState(state);
+    // People whose problem is still open go first: said once per session, with the procedure.
+    const { waiting } = brief ? await import('./dis-people.mjs') : { waiting: () => [] };
+    const people = apps.filter(Boolean).flatMap((app) => waiting(app).map((name) => `${name} (${norm(app)})`));
+    const visits = people.length ? ` Simulated people still waiting for a fix: ${people.join(', ')}. See "People who are not satisfied yet" in simulation.md.` : '';
     const where = (app) =>
       app
         ? `${norm(app)}/.design-intelligence/direction.md (with its confirmed preferences) and reuse what ${norm(app)}/.design-intelligence/components.md lists`
@@ -142,7 +146,7 @@ if (event === 'PreToolUse' || event === 'PostToolUse') {
     out({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        additionalContext: `${brief ? PROCEDURE() + '\n\n' : ''}DIS applies to this UI edit. Follow ${RULES} and ${apps.map(where).join('; ')}. Tokens, shared components and the translation catalog only.`,
+        additionalContext: `${brief ? PROCEDURE() + '\n\n' : ''}DIS applies to this UI edit. Follow ${RULES} and ${apps.map(where).join('; ')}. Tokens, shared components and the translation catalog only.${visits}`,
       },
     });
   }

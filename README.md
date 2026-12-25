@@ -134,6 +134,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. Says which of the app's tokens to use instead of a loose value. |
 | [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed and warns about changes outside the intended area. See [Platform support](#platform-support). |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final DIS report lists what is still open and that its evidence exists. Used by the hook. |
+| [`tools/dis-people.mjs`](tools/dis-people.mjs) | The simulated people an app has not satisfied yet: repeats their visit after a fix, compares it with the first one, and removes them once they are happy. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
 
 Agents run these tools themselves when DIS applies. To lint an app by hand:
@@ -168,7 +169,7 @@ In web markup and styles it asks for the catalog or a spacing token only when th
 
 ## User simulation
 
-Ask your agent something like *"simulate several users of this app and tell me what annoys them"*. It follows [`simulation.md`](simulation.md): it invents six to ten people from the app's audience, uses a test copy of the app as each of them in a real browser, and writes a report with what happened, screenshots, measurements and who would come back. After you change something, ask it to repeat the simulation to compare. You do not have to ask for the small version: after every UI change, DIS uses the result once as one of the app's users, and the report says what happened to them (`User visit`). It needs Playwright in the app.
+Ask your agent something like *"simulate several users of this app and tell me what annoys them"*. It follows [`simulation.md`](simulation.md): it invents six to ten people from the app's audience, uses a test copy of the app as each of them in a real browser, and writes a report with what happened, screenshots, measurements and who would come back. After you change something, ask it to repeat the simulation to compare. You do not have to ask for the small version: after every UI change, DIS uses the result once as one of the app's users, and the report says what happened to them (`User visit`). Someone whose problem cannot be fixed at once waits in `.design-intelligence/people/`; after the fix they try again, and once satisfied they are removed and someone new takes their place. It needs Playwright in the app.
 
 ## Tests
 

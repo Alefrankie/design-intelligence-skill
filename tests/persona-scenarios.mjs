@@ -1,10 +1,12 @@
 // node tests/persona-scenarios.mjs --app <an app with Playwright>
-// Checks tools/dis-persona.mjs in a real browser, against a small server of its own on this machine.
+// Checks tools/dis-persona.mjs and tools/dis-people.mjs in a real browser, against a small server of its own on this machine.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { simulation } from '../tools/dis-persona.mjs';
 
 const app = process.argv[process.argv.indexOf('--app') + 1];
@@ -66,7 +68,40 @@ try {
   ]);
   assert.ok(visits[1] > 1500 && visits[1] > visits[0], `300 kB take ${visits[1]} ms on a slow connection, ${visits[0]} ms on a fast one`);
   console.log(`PASS  a person stays on this machine, keeps large text between pages and can have a slow connection (${visits[0]} ms, slow ${visits[1]} ms)`);
+
+  // Someone unsatisfied: fails, is fixed, repeats the visit in fewer taps, and leaves.
+  const own = path.join(dir, 'app');
+  const people = path.join(own, '.design-intelligence/people');
+  fs.mkdirSync(people, { recursive: true });
+  fs.symlinkSync(path.join(path.resolve(app), 'node_modules'), path.join(own, 'node_modules'), 'junction');
+  const tool = fileURLToPath(new URL('../tools/dis-people.mjs', import.meta.url));
+  const run = (...args) =>
+    new Promise((done) => {
+      const child = spawn(process.execPath, [tool, '--app', own, ...args]);
+      let text = '';
+      child.stdout.on('data', (d) => (text += d));
+      child.stderr.on('data', (d) => (text += d));
+      child.on('close', (code) => done({ code, text }));
+    });
+  const steps = (wanted, taps) => fs.writeFileSync(path.join(people, 'pedro.mjs'), `export default { who: 'Pedro, 34', goal: 'See page two', left: 'He could not find it', settle: 50,
+    async visit(p) { await p.go('/'); await p.page.getByText('${wanted}').click({ timeout: 500 }); await p.snap('two'); return { taps: ${taps} }; } };`);
+  steps('Three', 1);
+  const failed = await run('visit', '--base', base);
+  assert.equal(failed.code, 1, failed.text);
+  assert.match(failed.text, /did not reach the goal/);
+  steps('Two', 3);
+  assert.equal((await run('visit', 'pedro', '--base', base)).code, 0);
+  steps('Two', 1);
+  assert.match((await run('happy', 'pedro')).text, /changed after they last made it/);
+  const again = await run('visit', 'pedro', '--base', base);
+  assert.match(again.text, /reached the goal\n {2}taps 3 → 1 \(better\)/);
+  const shots = again.text.match(/screenshots: (.+)/)[1];
+  assert.ok(fs.readdirSync(shots).some((f) => f.endsWith('two.png')));
+  assert.match((await run('happy', 'pedro')).text, /someone new takes their place/);
+  assert.ok(!fs.existsSync(people) && !fs.existsSync(shots), 'nothing is left of someone satisfied');
+  console.log('PASS  someone unsatisfied repeats the visit after the fix, is compared with the first one and leaves nothing behind');
 } finally {
   server.close();
+  fs.rmSync(path.join(dir, 'app/node_modules'), { force: true }); // only the link: its target is the app under test
   fs.rmSync(dir, { recursive: true, force: true });
 }

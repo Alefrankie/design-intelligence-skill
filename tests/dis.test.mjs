@@ -853,3 +853,27 @@ test('the direction record is read as the documentation writes it', async () => 
   assert.equal(check(example), '', 'the example in the README, comments included');
   assert.match(check('---\ndecision:\naccepted:\ncomponents: components.md\n---\n'), /once the user accepts the direction/, 'an empty value is not the next line');
 });
+
+test('dis-people: someone leaves only after repeating their visit with success, and leaves nothing behind', () => {
+  const app = makeApp();
+  const people = path.join(app, '.design-intelligence/people');
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-people.mjs'), '--app', app, ...args], { encoding: 'utf8' });
+  assert.match(run().stdout, /Nobody is waiting/);
+  fs.mkdirSync(people);
+  fs.writeFileSync(path.join(people, 'pedro.mjs'), "export default { who: 'Pedro, 34', goal: 'Post a recipe', left: 'The photo was gone', async visit() {} };\n");
+  assert.match(run().stdout, /pedro {2}Pedro, 34\n {2}wants {4}Post a recipe\n {2}annoyed {2}The photo was gone/);
+
+  const edit = { hook_event_name: 'PreToolUse', session_id: newSession(), cwd: app, tool_input: { file_path: path.join(app, 'src/About.svelte'), new_string: 'x' } };
+  assert.match(hook(edit).hookSpecificOutput.additionalContext, /still waiting for a fix: pedro/);
+  assert.doesNotMatch(hook(edit).hookSpecificOutput.additionalContext, /pedro/, 'said once per session');
+
+  assert.match(run('happy', 'pedro').stderr, /has not repeated their visit/);
+  const record = (reached) => fs.writeFileSync(path.join(people, 'pedro.json'), JSON.stringify({ visits: 1, reached, why: 'no button' }));
+  record(false);
+  assert.match(run('happy', 'pedro').stderr, /did not reach their goal/);
+  record(true);
+  assert.match(run('happy', 'pedro').stdout, /someone new takes their place/);
+  assert.ok(!fs.existsSync(people));
+  assert.match(run('happy', '../direction').stderr, /is not waiting/);
+  assert.match(run('visit', 'pedro').stderr, /needs --base/);
+});

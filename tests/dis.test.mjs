@@ -854,6 +854,55 @@ test('the direction record is read as the documentation writes it', async () => 
   assert.match(check('---\ndecision:\naccepted:\ncomponents: components.md\n---\n'), /once the user accepts the direction/, 'an empty value is not the next line');
 });
 
+test('dis-check stops a commit only for the findings it adds', () => {
+  const repo = makeApp();
+  const env = { ...process.env, GITHUB_ACTIONS: '' };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k]; // the tests may run inside a commit hook
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.com', ...a], { cwd: repo, encoding: 'utf8', env });
+  const check = (args = [], more = {}) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-check.mjs'), ...args], { cwd: repo, encoding: 'utf8', env: { ...env, ...more } });
+  const about = path.join(repo, 'src/About.svelte');
+  const style = (...lines) => fs.writeFileSync(about, `<style>\n${lines.join('\n')}\n</style>\n`);
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.hooksPath', path.join(repo, '.git/hooks')); // whatever this machine uses for every repository
+  style('p { color: #111111; }');
+  git('add', '.');
+  git('commit', '-qm', 'before DIS');
+
+  assert.match(check(['--install']).stderr, /already manages its commit hooks/, 'a shared hooks folder is left alone');
+  git('config', '--unset', 'core.hooksPath');
+  assert.equal(check(['--install']).status, 0);
+
+  style('', 'p { color: #111111; }');
+  git('add', '.');
+  assert.equal(git('commit', '-qm', 'older finding').status, 0);
+
+  style('', 'p { color: #111111; }', 'b { color: #f59e0b; }');
+  git('add', '.');
+  fs.writeFileSync(about, 'not staged');
+  const stopped = git('commit', '-qm', 'new finding');
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stdout + stopped.stderr, /About\.svelte:4 {2}#f59e0b → var\(--accent\)[\s\S]*1 new finding[\s\S]*1 older one does not count/);
+
+  git('switch', '-qc', 'feature');
+  assert.equal(git('commit', '-qnm', 'skipped').status, 0);
+  const ci = check(['--base', 'main'], { GITHUB_ACTIONS: 'true' });
+  assert.equal(ci.status, 1);
+  assert.match(ci.stdout, /^::error file=src\/About\.svelte,line=4,title=DIS::/m);
+
+  git('checkout', '-q', '--', '.');
+  git('mv', 'src/About.svelte', 'src/Año nuevo.svelte');
+  assert.match(check().stdout, /nothing new in 1 UI file/, 'a renamed file keeps its older findings');
+  assert.equal(check(['--base', 'nowhere']).status, 2, 'a check that cannot run is not a finding');
+
+  assert.equal(check(['--uninstall']).status, 0);
+  const own = path.join(repo, '.git/hooks/pre-commit');
+  assert.ok(!fs.existsSync(own));
+  fs.writeFileSync(own, '#!/bin/sh\necho mine\n');
+  assert.equal(check(['--install']).status, 2);
+  check(['--uninstall']);
+  assert.equal(fs.readFileSync(own, 'utf8'), '#!/bin/sh\necho mine\n', 'a hook of the user is never touched');
+});
+
 test('dis-people: someone leaves only after repeating their visit with success, and leaves nothing behind', () => {
   const app = makeApp();
   const people = path.join(app, '.design-intelligence/people');

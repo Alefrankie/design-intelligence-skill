@@ -134,6 +134,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. Says which of the app's tokens to use instead of a loose value. |
 | [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed and warns about changes outside the intended area. See [Platform support](#platform-support). |
 | [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final DIS report lists what is still open and that its evidence exists. Used by the hook. |
+| [`tools/dis-check.mjs`](tools/dis-check.mjs) | Before a commit or in a pull request: only the findings that change adds, whoever wrote it. See [Checking every commit](#checking-every-commit). |
 | [`tools/dis-people.mjs`](tools/dis-people.mjs) | The simulated people an app has not satisfied yet: repeats their visit after a fix, compares it with the first one, and removes them once they are happy. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
 
@@ -167,6 +168,36 @@ Configure it in `<app>/.design-intelligence/lint.json` (every key optional):
 
 In web markup and styles it asks for the catalog or a spacing token only when the app has them: a translation library or folder (`i18n`, `locales`, `messages`…), or `--space-*` tokens in `globalsCss`. A line ending in `dis-lint-ignore` is skipped.
 
+## Checking every commit
+
+The hook only sees what Claude Code and Codex edit. To check every commit of a repository, by hand or from any tool, run this inside it:
+
+```sh
+node ~/.agents/skills/design-intelligence-skill/tools/dis-check.mjs --install     # --uninstall removes it
+```
+
+A commit that adds findings stops and says how to fix them. The findings the app already had do not count, and `git commit --no-verify` skips the check once. Only apps with a `.design-intelligence/direction.md` are checked. If the repository already manages its hooks (Husky, Lefthook…), nothing is changed and you get the line to add.
+
+In GitHub Actions, each finding appears next to its line in the pull request:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  design:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: git clone --depth 1 https://github.com/Alefrankie/design-intelligence-skill.git "$RUNNER_TEMP/dis"
+      - run: node "$RUNNER_TEMP/dis/tools/dis-check.mjs" --base "origin/$GITHUB_BASE_REF"
+```
+
 ## User simulation
 
 Ask your agent something like *"simulate several users of this app and tell me what annoys them"*. It follows [`simulation.md`](simulation.md): it invents six to ten people from the app's audience, uses a test copy of the app as each of them in a real browser, and writes a report with what happened, screenshots, measurements and who would come back. After you change something, ask it to repeat the simulation to compare. You do not have to ask for the small version: after every UI change, DIS uses the result once as one of the app's users, and the report says what happened to them (`User visit`). Someone whose problem cannot be fixed at once waits in `.design-intelligence/people/`; after the fix they try again, and once satisfied they are removed and someone new takes their place. It needs Playwright in the app.
@@ -174,7 +205,7 @@ Ask your agent something like *"simulate several users of this app and tell me w
 ## Tests
 
 ```sh
-node --test tests/                            # installer, hook, lint, drafts, reply and capture analysis
+node --test tests/                            # installer, hook, lint, drafts, commit check, reply and capture analysis
 powershell -File tests/capture-scenarios.ps1  # live window capture scenarios (Windows)
 node tests/overlay-scenarios.mjs --app <dir>  # popup check in a browser (an app with Playwright)
 node tests/persona-scenarios.mjs --app <dir>  # user simulation helpers in a browser (an app with Playwright)
@@ -191,7 +222,7 @@ procedure.md    injected by the hook at the first UI edit of a session
 global.md       the always-loaded trigger written into agent instructions
 install.sh      installer for macOS / Linux (wraps tools/install.mjs)
 install.ps1     installer for Windows (wraps tools/install.mjs)
-tools/          installer, hook, linter, design record drafts, capture (capture-win.ps1, capture-mac.js) and comparison, simulation helpers and reply checks
+tools/          installer, hook, linter, design record drafts, commit check, capture (capture-win.ps1, capture-mac.js) and comparison, simulation helpers and reply checks
 templates/      report of a user simulation
 tests/          node:test suite and capture scenarios
 ```

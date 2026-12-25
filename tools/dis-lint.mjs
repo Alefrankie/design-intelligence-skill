@@ -76,13 +76,16 @@ function readConfig(cfg) {
   };
 }
 
+/** Files that can hold interface code. */
+export const UI_FILE = /\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less|rs|swift|kt|dart)$/i;
+
 export function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p, out); // installed packages and generated folders
-    } else if (/\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less|rs|swift|kt|dart)$/i.test(e.name)) out.push(p);
+    } else if (UI_FILE.test(e.name)) out.push(p);
   }
   return out;
 }
@@ -204,11 +207,12 @@ export const wording = perApp((app, cfg) => {
 });
 const letters = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\d]/gu, '');
 
-export function lintFile(file, app, cfg, globals) {
+/** The findings of one file. `source` checks another version of it, such as the one about to be committed. */
+export function lintFile(file, app, cfg, globals, source) {
   const rel = norm(path.relative(path.join(app, cfg.src), file));
   if (cfg.ignore.some((r) => r.test(rel))) return [];
   const allowed = (rule) => cfg.allow[rule].some((r) => r.test(rel));
-  const text = fs.readFileSync(file, 'utf8');
+  const text = source ?? fs.readFileSync(file, 'utf8');
   if (file.endsWith('.rs')) return lintRust(text, file, cfg, allowed);
   if (/\.(tsx|jsx|swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed, /\.(tsx|jsx)$/i.test(file) ? (kind, value) => suggestions(app, cfg)(kind, value) : undefined);
   const isCss = /\.(?:s?css|sass|less)$/i.test(file);
@@ -431,7 +435,7 @@ const USAGE = `Usage: node dis-lint.mjs --app <folder> [files...] [--all] [--ver
 Exit code: 0 clean, 1 findings, 2 the command could not run.`;
 
 /** Findings grouped by rule, the most frequent first, so each explanation is read once. */
-function report(findings, color) {
+export function report(findings, color) {
   const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const near = (file) => {
     const rel = norm(path.relative(process.cwd(), file));

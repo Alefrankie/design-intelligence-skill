@@ -761,6 +761,12 @@ test('compare: frames what changed and tells the expected from the unexpected', 
   const side = decodePng(fs.readFileSync(m.files[0]));
   assert.deepEqual([side.width, side.height], [416, 120]);
 
+  // A zone inside the frame of another is part of it, and a tiny one shows enough around it to be recognized.
+  const ring = image('ring.png', [[10, 10, 40, 10], [60, 20, 120, 2], [60, 90, 120, 2], [60, 20, 2, 72], [178, 20, 2, 72], [110, 55, 8, 8]]);
+  assert.deepEqual(changedZones(decodePng(fs.readFileSync(before)), decodePng(fs.readFileSync(ring))).zones, [[60, 20, 120, 72]]);
+  assert.match(html, /<a href="#area-1" aria-label="Zona 1, no prevista"/);
+  assert.match(html, /<section id="area-1">[\s\S]*?aspect-ratio:200\/120/);
+
   assert.match(compare({ before, after: before, out: dir }).verdicts.change, /^none/);
   assert.throws(() => compare({ before, after: image('wide.png', [], 210), out: dir }), /different sizes \(200x120 and 210x120\)/);
 });

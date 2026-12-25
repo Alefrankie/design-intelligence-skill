@@ -61,7 +61,25 @@ export function changedZones(a, b) {
     }
     if (pixels >= SPECK) zones.push([x0, y0, x1 - x0 + 1, y1 - y0 + 1]);
   }
-  return { share: changed / (width * height), zones: zones.sort((p, q) => q[2] * q[3] - p[2] * p[3]) };
+  return { share: changed / (width * height), zones: joined(zones).sort((p, q) => q[2] * q[3] - p[2] * p[3]) };
+}
+
+/** Zones whose frames would cross or sit inside one another are one area for whoever looks at them. */
+function joined(zones, room = CELL) {
+  const out = [];
+  for (let zone of zones) {
+    for (let i = 0; i < out.length; i++) {
+      const [x, y, w, h] = out[i];
+      const [X, Y, W, H] = zone;
+      if (X > x + w + room || x > X + W + room || Y > y + h + room || y > Y + H + room) continue;
+      const [left, top] = [Math.min(x, X), Math.min(y, Y)];
+      zone = [left, top, Math.max(x + w, X + W) - left, Math.max(y + h, Y + H) - top];
+      out.splice(i, 1);
+      i = -1; // now larger, it may reach one it did not before
+    }
+    out.push(zone);
+  }
+  return out;
 }
 
 /** Whether a zone lies inside one of the areas that were meant to change, give or take a few pixels. */
@@ -154,12 +172,21 @@ function page({ before, after, size: [width, height], zones, expected, share, la
   };
   const percent = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: share < 0.01 ? 2 : 0 }).format(Math.max(share, 0.0001));
   const surprises = zones.filter((z) => !expected(z)).length;
-  const frame = ([x, y, w, h], i) => `<span class="frame${expected(zones[i]) ? '' : ' unexpected'}${x / width < 0.06 ? ' at-left' : ''}" style="left:${(x / width) * 100}%;top:${(y / height) * 100}%;width:${(w / width) * 100}%;height:${(h / height) * 100}%"><b>${i + 1}</b></span>`;
   const shown = zones.slice(0, 6);
+  // The number goes beside its frame, on the side with room, or inside a frame as wide as the screen.
+  const side = ([x, , w]) => (x / width >= 0.06 ? '' : (x + w) / width <= 0.9 ? ' at-left' : ' within');
+  const frame = (zone, i) => {
+    const [x, y, w, h] = zone;
+    const look = `class="frame${expected(zone) ? '' : ' unexpected'}${side(zone)}" style="left:${(x / width) * 100}%;top:${(y / height) * 100}%;width:${(w / width) * 100}%;height:${(h / height) * 100}%"`;
+    return i < shown.length ? `<a href="#area-${i + 1}" aria-label="${say(t.area, i + 1)}${expected(zone) ? '' : `, ${t.unexpected}`}" ${look}><b>${i + 1}</b></a>` : `<span ${look}><b>${i + 1}</b></span>`;
+  };
+  // Each area with enough around it to tell where it is.
+  const around = (from, length, all, least) => {
+    const size = Math.min(all, Math.max(length + 64, least));
+    return [Math.round(Math.max(0, Math.min(all - size, from + length / 2 - size / 2))), size];
+  };
   const crop = (name, label, [x, y, w, h]) => {
-    const pad = 32;
-    const [left, top] = [Math.max(0, x - pad), Math.max(0, y - pad)];
-    const [cw, ch] = [Math.min(width, x + w + pad) - left, Math.min(height, y + h + pad) - top];
+    const [[left, cw], [top, ch]] = [around(x, w, width, 280), around(y, h, height, 120)];
     return `<figure><figcaption>${label}</figcaption><div class="crop" role="img" aria-label="${label}" style="background-image:var(--${name});aspect-ratio:${cw}/${ch};max-width:${cw}px;background-size:${(width / cw) * 100}% auto;background-position:${width > cw ? (left / (width - cw)) * 100 : 0}% ${height > ch ? (top / (height - ch)) * 100 : 0}%"></div></figure>`;
   };
   return `<!doctype html>
@@ -184,14 +211,23 @@ h1,h2,p,figure{margin:0}h1{font-size:1.8rem;line-height:1.2}h2{font-size:1.05rem
 p{max-width:70ch}.alert{color:var(--alert);font-weight:600}
 .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,30rem),1fr));gap:20px;align-items:start}
 figure{display:grid;gap:6px;min-width:0}figcaption{color:var(--soft)}
-.screen{position:relative;aspect-ratio:${width}/${height};max-width:${width}px;width:100%;background-size:100% 100%;outline:1px solid var(--line)}
+.areas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,34rem),1fr));gap:32px 40px}
+.areas .wide{grid-column:1/-1}.areas section{align-content:start;scroll-margin-top:16px}
+.areas section:not(.wide) .pair{grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
+section:target h2{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
+.screen{position:relative;max-width:${width}px;width:100%;outline:1px solid var(--line)}
+.shot{aspect-ratio:${width}/${height};background-size:100% 100%}
 .crop{width:100%;outline:1px solid var(--line)}
-.frame{position:absolute;box-shadow:0 0 0 2px var(--ground),0 0 0 4px var(--mark)}
+.frame{position:absolute;color:inherit;box-shadow:0 0 0 2px var(--ground),0 0 0 4px var(--mark)}
 .frame.unexpected{box-shadow:0 0 0 2px var(--ground),0 0 0 4px var(--alert)}
 .frame b{position:absolute;right:calc(100% + 4px);top:-4px;min-width:1.5em;padding:0 .4em;text-align:center;font-size:.8rem;line-height:1.5;color:var(--ground);background:var(--mark)}
 .frame.unexpected b{background:var(--alert)}
 .frame.at-left b{right:auto;left:calc(100% + 4px)}
-@media print{section{break-inside:avoid}.screen,.crop,.frame b{print-color-adjust:exact}}
+.frame.within b{right:auto;left:0;top:0}
+a.frame:focus-visible{outline:3px solid var(--text);outline-offset:6px}
+@media (forced-colors:active){.frame{outline:2px solid LinkText;outline-offset:2px}.shot,.crop{forced-color-adjust:none}}
+@media (max-width:40rem){.frame b{font-size:.7rem}}
+@media print{section{break-inside:avoid}.shot,.crop,.frame b{print-color-adjust:exact}}
 </style>
 </head>
 <body>
@@ -201,13 +237,15 @@ figure{display:grid;gap:6px;min-width:0}figcaption{color:var(--soft)}
   <p>${zones.length ? say(t.changed, zones.length, { share: percent }) : t.none}</p>${checked && zones.length ? `\n  <p${surprises ? ' class="alert"' : ''}>${surprises ? say(t.outside, surprises) : t.contained}</p>` : ''}
 </header>
 <div class="pair">
-  <figure><figcaption>${t.before}</figcaption><div class="screen" role="img" aria-label="${t.before}" style="background-image:var(--before)"></div></figure>
-  <figure><figcaption>${t.after}</figcaption><div class="screen" role="img" aria-label="${t.after}" style="background-image:var(--after)">${zones.map(frame).join('')}</div></figure>
+  <figure><figcaption>${t.before}</figcaption><div class="screen"><div class="shot" role="img" aria-label="${t.before}" style="background-image:var(--before)"></div></div></figure>
+  <figure><figcaption>${t.after}</figcaption><div class="screen"><div class="shot" role="img" aria-label="${t.after}" style="background-image:var(--after)"></div>${zones.map(frame).join('')}</div></figure>
 </div>
-${shown.map((z, i) => `<section>
+<div class="areas">
+${shown.map((z, i) => `<section id="area-${i + 1}"${z[2] > 420 ? ' class="wide"' : ''}>
   <h2>${say(t.area, i + 1)}${expected(z) ? '' : `, <span class="alert">${t.unexpected}</span>`}</h2>
   <div class="pair">${crop('before', t.before, z)}${crop('after', t.after, z)}</div>
-</section>`).join('\n')}${zones.length > shown.length ? `\n<p>${say(t.rest, zones.length - shown.length)}</p>` : ''}
+</section>`).join('\n')}
+</div>${zones.length > shown.length ? `\n<p>${say(t.rest, zones.length - shown.length)}</p>` : ''}
 </main>
 </body>
 </html>

@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "templates/simulation-report.html"
+        ],
+        "createdAt": "2026-12-25T12:15:02.011Z",
+        "reason": "Agent triage: false positive; .table wrapper only draws the border, cells carry 10px 12px padding and stacked rows 12px"
+      }
+    ]
+  }
+}

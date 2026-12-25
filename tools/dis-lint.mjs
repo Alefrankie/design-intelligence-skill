@@ -84,7 +84,7 @@ const MANIFEST = /^(?:package\.json|Cargo\.toml|pubspec\.yaml|build\.gradle(?:\.
 const OUTPUT = /^(?:dist|build|out|target|coverage)$/;
 
 /** Every UI file under a folder. A folder that does not exist has none. */
-export function walk(dir, out = []) {
+export function walk(dir, out = [], wanted = UI_FILE) {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -96,8 +96,8 @@ export function walk(dir, out = []) {
   for (const e of entries) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (e.name !== 'node_modules' && !e.name.startsWith('.') && !(project && OUTPUT.test(e.name))) walk(p, out); // installed packages and generated folders
-    } else if (UI_FILE.test(e.name)) out.push(p);
+      if (e.name !== 'node_modules' && !e.name.startsWith('.') && !(project && OUTPUT.test(e.name))) walk(p, out, wanted); // installed packages and generated folders
+    } else if (wanted.test(e.name)) out.push(p);
   }
   return out;
 }
@@ -426,19 +426,29 @@ export function lintCode(text, file, cfg, allowed, { token = () => '', spacing =
   return out.sort((x, y) => x.line - y.line);
 }
 
+/** Shared components no other file imports or writes as a tag (Vue and Astro tools can register them without an import). */
 function unusedComponents(app, cfg) {
   const dir = path.join(app, cfg.componentsDir);
-  if (!fs.existsSync(dir)) return [];
-  const ts = [];
-  (function w(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) w(p); else if (/\.(svelte|ts|js)$/.test(e.name)) ts.push(p); } })(path.join(app, cfg.src));
-  const bodies = ts.map((f) => [f, textOf(f)]);
-  const importedBy = new Map(); // component file name -> the files that import it
-  for (const [p, body] of bodies) for (const [, name] of body.matchAll(/[/'"]([^/'"\n]+\.svelte)['"]/g)) importedBy.set(name, [...(importedBy.get(name) ?? []), p]);
+  // Outside the interface folder, whoever uses them may be out of sight too.
+  if (!fs.existsSync(dir) || norm(path.relative(path.join(app, cfg.src), dir)).startsWith('../')) return [];
+  const files = walk(path.join(app, cfg.src), [], /\.(svelte|vue|astro|[jt]sx?|mjs|mdx)$/);
+  const usedBy = new Map(); // component -> the files that name it, by file name or by tag
+  const use = (name, file) => usedBy.set(name, (usedBy.get(name) ?? new Set()).add(file));
+  for (const file of files) {
+    const body = textOf(file);
+    for (const [, name] of body.matchAll(/[/'"]([^/'"\n]+)['"]/g)) use(name, file);
+    for (const [, tag] of body.matchAll(/<([A-Z]\w*|[a-z]+(?:-\w+)+)/g)) use(tag, file);
+  }
   const out = [];
-  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.svelte'))) {
-    const rel = norm(path.relative(path.join(app, cfg.src), path.join(dir, f)));
+  for (const f of fs.readdirSync(dir)) {
+    const [, name, kind] = f.match(/^([\w-]+)\.(svelte|vue|astro|tsx|jsx)$/) ?? [];
+    if (!name || name === 'index') continue;
+    const file = path.join(dir, f);
+    const rel = norm(path.relative(path.join(app, cfg.src), file));
     if (cfg.ignore.some((r) => r.test(rel)) || cfg.allow.unused.some((r) => r.test(rel))) continue;
-    if (!importedBy.get(f)?.some((p) => !p.endsWith(path.sep + f))) out.push({ file: path.join(dir, f), line: 1, rule: 'unused', msg: RULES.unused });
+    // Svelte always imports with the extension; the others may leave it out.
+    const names = kind === 'svelte' ? [f] : [f, name, `${name}.js`, name.replace(/\B[A-Z]/g, '-$&').toLowerCase()];
+    if (!names.some((n) => [...(usedBy.get(n) ?? [])].some((by) => path.relative(by, file)))) out.push({ file, line: 1, rule: 'unused', msg: RULES.unused });
   }
   return out;
 }

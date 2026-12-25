@@ -724,6 +724,21 @@ test('dis-lint: a stylesheet with thousands of findings stays well inside the ho
   assert.ok(performance.now() - start < 2000, 'the hook has 5 s before a UI edit');
 });
 
+test('dis-lint --all finds the shared components nothing uses, in every web technology', () => {
+  const app = tempDir('app');
+  const write = (file, text) => (fs.mkdirSync(path.dirname(path.join(app, file)), { recursive: true }), fs.writeFileSync(path.join(app, file), text));
+  write('.design-intelligence/lint.json', '{ "componentsDir": "src/ui" }');
+  for (const f of ['Button.tsx', 'Lonely.tsx', 'date-picker.tsx', 'UserCard.vue', 'Orphan.vue', 'Hero.astro', 'Field.svelte', 'Alone.svelte']) write(`src/ui/${f}`, '');
+  write('src/ui/index.ts', "export * from './Button';");
+  write('src/ui/Lonely.tsx', 'export const Lonely = () => <Lonely />;');
+  write('src/App.tsx', "const DatePicker = lazy(() => import('./ui/date-picker'));");
+  write('src/Page.vue', "<template><p>Don't</p><user-card /></template>");
+  write('src/index.astro', "---\nimport Hero from './ui/Hero.astro';\nimport Field from './ui/Field.svelte';\n---\n");
+  write('src/node_modules/x/a.js', "import './Orphan.vue'");
+  const out = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-lint.mjs'), '--app', app, '--all'], { encoding: 'utf8' }).stdout;
+  assert.deepEqual([...out.matchAll(/src\/ui\/([\w-]+\.\w+):1$/gm)].map((m) => m[1]), ['Alone.svelte', 'Lonely.tsx', 'Orphan.vue'], out);
+});
+
 test('dis-lint command: help, wrong use and a readable report', () => {
   const app = makeApp();
   const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-lint.mjs'), ...args], { cwd: app, encoding: 'utf8' });

@@ -7,7 +7,7 @@ param([switch]$Check, [switch]$Uninstall)
 
 $ErrorActionPreference = 'Stop'
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  Write-Error 'DIS needs Node.js 26 or later on PATH: install it from https://nodejs.org and run this again.'
+  [Console]::Error.WriteLine('DIS needs Node.js 26 or later on PATH: install it from https://nodejs.org and run this again.')
   exit 1
 }
 $arguments = @((Join-Path $PSScriptRoot 'tools/install.mjs'))

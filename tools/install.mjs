@@ -41,7 +41,11 @@ const OPEN = '<!-- design-intelligence:global -->';
 const CLOSE = '<!-- /design-intelligence:global -->';
 const LEGACY = /\r?\n*<!-- design-intelligence:router -->[\s\S]*?<!-- \/design-intelligence:router -->\r?\n*/g;
 const BLOCK = `${OPEN}\n${fs.readFileSync(path.join(SKILL, 'global.md'), 'utf8').trim()}\n${CLOSE}`;
-const log = (status, what) => console.log(`${status.padEnd(9)} ${what}`);
+const pending = []; // what --check found missing or outdated
+const log = (status, what) => {
+  if (['missing', 'broken', 'outdated', 'conflict'].includes(status)) pending.push(what);
+  console.log(`${status.padEnd(9)} ${what}`);
+};
 const exists = (p) => !!p && fs.existsSync(p);
 const ours = (hook) => HOOK_RE.test(hook.command ?? '');
 const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
@@ -245,7 +249,9 @@ function main() {
     return;
   }
   if (codexHomes.length) console.log('\n          Codex runs new or changed hooks only after you trust them once (/hooks in the Codex CLI).');
-  if (!CHECK) {
+  if (CHECK) {
+    if (claudeProfiles.length || codexHomes.length || gemini) console.log(pending.length ? `\n${pending.length} to fix: run the installer without ${process.platform === 'win32' ? '-Check' : '--check'}.` : '\nEverything is installed and up to date.');
+  } else {
     if (!same(SKILL, HOME_LINK)) {
       console.log(`\nThe hooks run from ${norm(SKILL)}: keep this folder where it is. If you move it, run this installer again.`);
     }

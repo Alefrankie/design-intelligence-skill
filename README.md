@@ -44,7 +44,7 @@ git clone https://github.com/Alefrankie/design-intelligence-skill.git ~/.agents/
 
 ```powershell
 git clone https://github.com/Alefrankie/design-intelligence-skill.git "$HOME\.agents\skills\design-intelligence-skill"
-& "$HOME\.agents\skills\design-intelligence-skill\install.ps1"
+powershell -ExecutionPolicy Bypass -File "$HOME\.agents\skills\design-intelligence-skill\install.ps1"
 ```
 
 Then **restart your agents** so they load the new instructions and hooks. If you use Codex, open `/hooks` once and trust the DIS hooks: Codex does not run a new hook until you do.
@@ -62,7 +62,7 @@ Your existing instructions, settings and hooks are kept; only the DIS block and 
 
 ### Check, update and uninstall
 
-The commands below use the macOS/Linux script; on Windows use `install.ps1` with `-Check` or `-Uninstall` instead.
+The commands below use the macOS/Linux script; on Windows run the install command with `-Check` or `-Uninstall` at the end instead.
 
 ```sh
 cd ~/.agents/skills/design-intelligence-skill
@@ -88,6 +88,7 @@ If a tool gives each agent account its own config folder, list those folders in 
 | --- | --- |
 | `DIS needs Node.js 26 or later` | Install or switch to Node.js 26+ (`node --version`) and run the installer again. |
 | `No agent configuration found` | Run Claude Code, Codex or Gemini CLI once, then run the installer again. |
+| `running scripts is disabled on this system` | Windows blocks scripts by default. Use the install command above as written: `-ExecutionPolicy Bypass` allows this one run and changes no setting. |
 | `conflict … is another installation` | Another copy of DIS is linked there. Remove that copy (or run its own `--uninstall`) and install again. |
 | `… is not valid JSON` | That `settings.json` or `hooks.json` has a syntax error. Fix it, then run the installer again. |
 | The agent ignores DIS | Restart the agent; in Codex, trust the hooks in `/hooks`. Then check `./install.sh --check`. |

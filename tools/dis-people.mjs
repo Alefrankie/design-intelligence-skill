@@ -3,12 +3,13 @@
 // their visit. They stay only while something stops or annoys them: once happy they are removed, and someone new,
 // with another goal, takes their place. An app where everyone is happy keeps no files.
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { findApp } from './dis-lint.mjs';
-import { simulation } from './dis-persona.mjs';
+import { isLocal, simulation } from './dis-persona.mjs';
 
 const USAGE = `Usage: node dis-people.mjs [--app <folder>] [command]
 
@@ -91,6 +92,18 @@ async function list(app) {
   }
 }
 
+/** Whether the test instance is running: a visit to an app that is off says nothing about the person. */
+function answers(base) {
+  if (!/^https?:$/.test(URL.parse(base)?.protocol)) throw new Stop(`${base} is not an address, such as http://localhost:5173`);
+  if (!isLocal(base)) return true; // refused later, with its reason
+  const { hostname, port, protocol } = new URL(base);
+  return new Promise((done) => {
+    const socket = net.connect({ host: hostname.endsWith('.localhost') ? 'localhost' : hostname.replace(/^\[|\]$/g, ''), port: Number(port) || (protocol === 'https:' ? 443 : 80), timeout: 5000 });
+    const end = (ok) => () => (socket.destroy(), done(ok));
+    socket.on('connect', end(true)).on('error', end(false)).on('timeout', end(false));
+  });
+}
+
 async function visit(app, names, base) {
   if (!base) throw new Stop(`visit needs --base, the address of the local test instance`);
   const chosen = names.length ? names : waiting(app);
@@ -100,6 +113,7 @@ async function visit(app, names, base) {
     const who = person(app, name);
     people.push({ who, p: await load(who) });
   }
+  if (!(await answers(base))) throw new Stop(`nothing answers at ${base}: start the test instance and repeat the visit. This one does not count`);
   // One at a time: they share the test instance, and what one does could spoil another's visit.
   for (const { who, p } of people) {
     fs.rmSync(who.shots, { recursive: true, force: true }); // from zero: no session, no old screenshots
@@ -110,7 +124,12 @@ async function visit(app, names, base) {
     } catch (e) {
       throw new Stop(e.message);
     }
-    const me = await sim.persona(who.name, options);
+    let me;
+    try {
+      me = await sim.persona(who.name, options);
+    } catch (e) {
+      throw new Stop(`${who.name} could not open a browser: ${e.message.trim()}`);
+    }
     const before = read(who.record, null);
     let measures = {};
     let why = null;

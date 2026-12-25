@@ -38,7 +38,7 @@ window.disOverlayCheck = async function disOverlayCheck({ sideEffects = [], sett
     const vw = innerWidth, vh = innerHeight;
     const issues = [];
     if (r.left < 0 || r.top < 0 || r.right > vw || r.bottom > vh) issues.push(`outside viewport (${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.right)},${Math.round(r.bottom)} in ${vw}x${vh})`);
-    for (const [x, y] of [[r.left + r.width / 2, r.top + 12], [r.left + r.width / 2, r.top + r.height / 2], [r.left + 12, r.bottom - 12]]) {
+    for (const [x, y] of [[r.left + r.width / 2, r.top + 12], [r.left + r.width / 2, r.top + r.height / 2], [r.left + 12, r.bottom - 12], [r.right - 12, r.top + 12], [r.right - 12, r.bottom - 12]]) {
       const hit = document.elementFromPoint(Math.min(vw - 1, Math.max(0, x)), Math.min(vh - 1, Math.max(0, y)));
       if (hit && !popup.contains(hit)) { issues.push(`covered at ${Math.round(x)},${Math.round(y)} by ${hit.tagName.toLowerCase()}.${[...hit.classList].join('.')}`); break; }
     }

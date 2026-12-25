@@ -1,7 +1,9 @@
 // node --test tests/
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -1067,4 +1069,27 @@ test('dis-people: someone leaves only after repeating their visit with success, 
   assert.ok(!fs.existsSync(people));
   assert.match(run('happy', '../direction').stderr, /is not waiting/);
   assert.match(run('visit', 'pedro').stderr, /needs --base/);
+});
+
+test('dis-people: a visit that could not start does not count against the person', async () => {
+  const app = makeApp();
+  const people = path.join(app, '.design-intelligence/people');
+  fs.mkdirSync(people);
+  fs.writeFileSync(path.join(people, 'pedro.mjs'), "export default { who: 'Pedro, 34', goal: 'Post a recipe', left: 'The photo was gone', device: 'Nokia 3310', async visit() {} };\n");
+  const playwright = path.join(app, 'node_modules/@playwright/test');
+  fs.mkdirSync(playwright, { recursive: true });
+  fs.writeFileSync(path.join(playwright, 'package.json'), '{"name":"@playwright/test","main":"index.js"}');
+  fs.writeFileSync(path.join(playwright, 'index.js'), 'module.exports = { devices: {}, chromium: { launch: async () => ({ close: async () => {} }) } };');
+  const visit = (base) => new Promise((done) => execFile(process.execPath, [path.join(ROOT, 'tools', 'dis-people.mjs'), '--app', app, 'visit', 'pedro', '--base', base], (error, _, stderr) => done([error?.code, stderr])));
+  const server = net.createServer((s) => s.on('error', () => {}).end()).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const [device, off, wrong] = [await visit(base), await new Promise((r) => server.close(r)).then(() => visit(base)), await visit('5173')];
+  assert.equal(device[0], 2);
+  assert.match(device[1], /pedro could not open a browser: .*Nokia 3310/);
+  assert.doesNotMatch(device[1], /\n\s+at /, 'a message, not a stack');
+  assert.equal(off[0], 2);
+  assert.match(off[1], /nothing answers at http/);
+  assert.match(wrong[1], /5173 is not an address/);
+  assert.ok(!fs.existsSync(path.join(people, 'pedro.json')), 'nothing is recorded');
 });

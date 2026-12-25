@@ -23,7 +23,8 @@ export function tokensIn(file) {
       scopes.push({ global: SCOPE.test(text), dark: DARK.test(raw.slice(start - 1 - text.length, start)) });
       continue;
     }
-    const token = text.match(/^\s*(--[\w-]+)\s*:([\s\S]+)$/);
+    // `--tw-*` are Tailwind's own switches: an app may set one, but it is not a token to use.
+    const token = text.match(/^\s*(--(?!tw-)[\w-]+)\s*:([\s\S]+)$/);
     if (token && scopes.some((x) => x.global)) out.push({ name: token[1], value: raw.slice(m.index - token[2].length, m.index).replace(/\/\*[\s\S]*?\*\//g, '').trim(), dark: scopes.some((x) => x.dark) });
     if (m[0] === '}') scopes.pop();
   }

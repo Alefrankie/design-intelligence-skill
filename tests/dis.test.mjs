@@ -957,7 +957,22 @@ test('dis-init counts the font sizes written as Tailwind classes', () => {
   const app = makeApp();
   fs.writeFileSync(path.join(app, 'src/About.svelte'), '<p class="text-sm md:text-lg text-center">a</p>\n<b class="text-sm text-[13px] text-red-500">b</b>\n');
   const draft = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-init.mjs'), '--app', app, '--dry-run'], { encoding: 'utf8' }).stdout;
-  assert.match(draft, /and 3 in Tailwind classes \(`text-sm`, `text-lg`, `text-\[13px\]`\)/);
+  assert.match(draft, /3 font sizes in Tailwind classes \(`text-sm`, `text-lg`, `text-\[13px\]`\)/);
+});
+
+test('dis-init drafts say only what is there, in few words', () => {
+  const app = makeApp();
+  fs.writeFileSync(path.join(app, 'src/theme.css'), `@theme { --color-a: #111111; --color-b: #111111; --color-c: #111111; --color-d: #111111; --font-body: "Flag Emoji", "Fig Tree", sans-serif; --font-title: "Flag Emoji", Gloock, serif; }
+    :root { --tw-ring-color: #f59e0b; font-family: "Fig Tree"; }\n`);
+  fs.writeFileSync(path.join(app, 'src/About.svelte'), '<style>p { color: #111111; } b { color: #f59e0b; }</style>\n');
+  const draft = (lang) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-init.mjs'), '--app', app, '--dry-run', '--lang', lang], { encoding: 'utf8' }).stdout;
+  const en = draft('en');
+  assert.match(en, /4 colour tokens/);
+  assert.doesNotMatch(en, /--tw-/, "Tailwind's own switches are not tokens to use");
+  assert.match(en, /`#111111` × 1: var\(--color-a\) or var\(--color-b\) or 2 more, same value; choose by meaning$/m);
+  assert.match(en, /\*\*Type:\*\* `"Flag Emoji", "Fig Tree", sans-serif`; `"Flag Emoji", Gloock, serif`; no font sizes written\.$/m, 'each typeface once');
+  assert.match(en, /\*\*Spacing, corners and motion:\*\* no tokens; no loose values\.$/m);
+  assert.match(draft('es'), /var\(--color-a\) o var\(--color-b\) o 2 más, mismo valor; elige por significado$/m);
 });
 
 test('dis-init takes the folder with most components as the shared one, never the tests', async () => {

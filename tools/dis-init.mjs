@@ -100,7 +100,7 @@ export function survey(app) {
     sizes: { spacing: names('spacing'), radius: names('radius'), motion: names('motion'), looseRadius: loose('radius').count, looseMotion: loose('motion').count },
     palette: [...palette].sort((a, b) => b[1] - a[1]).map(([name]) => name),
     dark: byKind.hex.some((t) => t.dark) || /prefers-color-scheme:\s*dark/.test(css) || uiFiles.some((f) => /[\s"'`]dark:[a-z]/.test(read(f))),
-    fonts: [...new Set([...tokens].filter(([n]) => /^--(font|ff)(?!-(size|weight|feature|variation))/.test(n)).map(([, v]) => v[0].value).filter((v) => /[a-z]{3}/i.test(v) && !v.startsWith('var(')).concat(tally(/(?<![\w-])font-family\s*:\s*([^;}{]+)/gi)))].slice(0, 5),
+    fonts: [...tokens].filter(([n]) => /^--(font|ff)(?!-(size|weight|feature|variation))/.test(n)).map(([, v]) => v[0].value).filter((v) => /[a-z]{3}/i.test(v) && !v.startsWith('var(')).concat(tally(/(?<![\w-])font-family\s*:\s*([^;}{]+)/gi)).filter((v, i, all) => all.findIndex((x) => family(x) === family(v)) === i).slice(0, 5),
     classSizes: [...sizes].sort((a, b) => b[1] - a[1]).map(([name]) => name),
     fontSizes: tally(/(?<![\w-])font-size\s*:\s*([^;}{]+)/gi).length,
     patterns: ['menu', 'dialog', 'select', 'fixedBottom'].map((rule) => ({ rule, files: [...new Set(findings.filter((f) => f.rule === rule && inPlace(f.file)).map((f) => f.file))] })).filter((p) => p.files.length),
@@ -113,6 +113,23 @@ export function survey(app) {
   };
 }
 
+/** The typeface a font list is for, past the ones that only draw emoji: with other fallbacks, or in its @font-face, it is the same. */
+const family = (list) => {
+  const names = list.split(',').map((x) => x.replace(/["']/g, '').trim().toLowerCase());
+  return names.find((x) => !/emoji|flags|icon/.test(x)) ?? names[0];
+};
+
+/** The counts that are not zero, joined as the language does, or `none`. */
+const some = (lang, none, ...counts) => new Intl.ListFormat(lang).format(counts.filter(([count]) => count).map(([, text]) => text)) || none;
+/** A token suggestion with two names at most: the rest only make the line longer. */
+const short = (hint) => {
+  const [, names, end] = hint.match(/^(.*?)(, (?:same value|the closest).*)$/) ?? [];
+  if (!names) return hint;
+  const all = names.split(' or ');
+  const more = Number(all.at(-1).match(/^(\d+) more$/)?.[1] ?? 0);
+  const left = all.length - 2 + (more ? more - 1 : 0);
+  return all.length > 2 ? `${all.slice(0, 2).join(' or ')} or ${left} more${end}` : hint;
+};
 const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 const code = (list, max = 6) => list.slice(0, max).map((x) => `\`${x}\``).join(', ') + (list.length > max ? ', …' : '');
 
@@ -122,11 +139,11 @@ const TEXT = {
     note: 'Draft written by dis-init from the source code. Nothing here is decided: check it, choose, and only then save it as `direction.md`.',
     found: 'What the code shows',
     colours: (c) => `**Colour:** ${c.names.length ? `${n(c.names.length, 'colour token', 'colour tokens')} (${code(c.names)})` : 'no colour tokens'}; ${c.count ? `${n(c.count, 'loose colour', 'loose colours')} in ${n(c.files, 'file', 'files')}` : 'no loose colours'}.`,
-    use: (t) => `\`${t.value}\` × ${t.count}${t.hint ? `: ${t.hint}` : ''}`,
-    palette: (p) => `**Tailwind palette, written as classes:** ${p.slice(0, 8).join(', ')}${p.length > 8 ? ', …' : ''}.`,
+    use: (t) => `\`${t.value}\` × ${t.count}${t.hint ? `: ${short(t.hint)}` : ''}`,
+    palette: (p) => `**Tailwind palette, written as classes:** ${p.slice(0, 8).join(', ')}${p.length > 8 ? ', …' : '.'}`,
     themes: (dark) => `**Themes:** ${dark ? 'light and dark' : 'one; no dark theme found'}.`,
-    type: (s) => `**Type:** ${s.fonts.length ? s.fonts.map((f) => `\`${f}\``).join('; ') : 'no typeface declared in the styles'}; ${n(s.fontSizes, 'font size', 'different font sizes')} written in styles${s.classSizes.length ? ` and ${s.classSizes.length} in Tailwind classes (${code(s.classSizes)})` : ''}.`,
-    sizes: (z) => `**Spacing, corners and motion:** ${n(z.spacing.length, 'spacing token', 'spacing tokens')}, ${n(z.radius.length, 'radius token', 'radius tokens')} and ${n(z.motion.length, 'duration token', 'duration tokens')}; ${n(z.looseRadius, 'loose corner', 'loose corners')} and ${n(z.looseMotion, 'loose duration', 'loose durations')}.`,
+    type: (s) => `**Type:** ${s.fonts.length ? s.fonts.map((f) => `\`${f}\``).join('; ') : 'no typeface declared in the styles'}; ${some('en', 'no font sizes written', [s.fontSizes, `${n(s.fontSizes, 'font size', 'different font sizes')} written in styles`], [s.classSizes.length, `${n(s.classSizes.length, 'font size', 'font sizes')} in Tailwind classes (${code(s.classSizes)})`])}.`,
+    sizes: (z) => `**Spacing, corners and motion:** ${some('en', 'no tokens', [z.spacing.length, n(z.spacing.length, 'spacing token', 'spacing tokens')], [z.radius.length, n(z.radius.length, 'radius token', 'radius tokens')], [z.motion.length, n(z.motion.length, 'duration token', 'duration tokens')])}; ${some('en', 'no loose values', [z.looseRadius, n(z.looseRadius, 'loose corner', 'loose corners')], [z.looseMotion, n(z.looseMotion, 'loose duration', 'loose durations')])}.`,
     copy: (yes) => `**Copy:** ${yes ? 'comes from a translation catalog' : 'no translation catalog found'}.`,
     docs: (d) => `**Existing documents to read first:** ${d.map((x) => `[${x}](../${x})`).join(', ')}.`,
     pattern: { menu: 'hand-made menus', dialog: 'hand-made dialogs', select: 'native selects', fixedBottom: 'local bottom bars' },
@@ -154,11 +171,11 @@ const TEXT = {
     note: 'Borrador que escribió dis-init leyendo el código. Aquí no hay nada decidido: revísalo, elige y solo entonces guárdalo como `direction.md`.',
     found: 'Lo que muestra el código',
     colours: (c) => `**Color:** ${c.names.length ? `${n(c.names.length, 'color con nombre', 'colores con nombre')} (${code(c.names)})` : 'ningún color con nombre'}; ${c.count ? `${n(c.count, 'color suelto', 'colores sueltos')} en ${n(c.files, 'archivo', 'archivos')}` : 'ningún color suelto'}.`,
-    use: (t) => `\`${t.value}\` × ${t.count}${t.hint ? `: ${t.hint.replace('no token is close', 'ningún token se parece').replace('; choose by meaning', '; elige por significado').replace(', same value', ', mismo valor').replace(', the closest', ', el más parecido').replaceAll(' in the dark theme', ' en el tema oscuro').replaceAll(') or ', ') o ').replaceAll('oscuro or ', 'oscuro o ').replace(/(\d+) more/, '$1 más')}` : ''}`,
-    palette: (p) => `**Paleta de Tailwind, escrita en clases:** ${p.slice(0, 8).join(', ')}${p.length > 8 ? ', …' : ''}.`,
+    use: (t) => `\`${t.value}\` × ${t.count}${t.hint ? `: ${short(t.hint).replace('no token is close', 'ningún token se parece').replace('; choose by meaning', '; elige por significado').replace(', same value', ', mismo valor').replace(', the closest', ', el más parecido').replaceAll(' in the dark theme', ' en el tema oscuro').replaceAll(') or ', ') o ').replaceAll('oscuro or ', 'oscuro o ').replace(/(\d+) more/, '$1 más')}` : ''}`,
+    palette: (p) => `**Paleta de Tailwind, escrita en clases:** ${p.slice(0, 8).join(', ')}${p.length > 8 ? ', …' : '.'}`,
     themes: (dark) => `**Temas:** ${dark ? 'claro y oscuro' : 'uno; no hay tema oscuro'}.`,
-    type: (s) => `**Tipografía:** ${s.fonts.length ? s.fonts.map((f) => `\`${f}\``).join('; ') : 'ninguna declarada en los estilos'}; ${n(s.fontSizes, 'tamaño de letra', 'tamaños de letra distintos')} en los estilos${s.classSizes.length ? ` y ${s.classSizes.length} en clases de Tailwind (${code(s.classSizes)})` : ''}.`,
-    sizes: (z) => `**Espacios, esquinas y movimiento:** ${n(z.spacing.length, 'token', 'tokens')} de espacio, ${z.radius.length} de esquina y ${z.motion.length} de duración; ${n(z.looseRadius, 'esquina suelta', 'esquinas sueltas')} y ${n(z.looseMotion, 'duración suelta', 'duraciones sueltas')}.`,
+    type: (s) => `**Tipografía:** ${s.fonts.length ? s.fonts.map((f) => `\`${f}\``).join('; ') : 'ninguna declarada en los estilos'}; ${some('es', 'ningún tamaño de letra escrito', [s.fontSizes, `${n(s.fontSizes, 'tamaño de letra', 'tamaños de letra distintos')} en los estilos`], [s.classSizes.length, `${n(s.classSizes.length, 'tamaño', 'tamaños')} en clases de Tailwind (${code(s.classSizes)})`])}.`,
+    sizes: (z) => `**Espacios, esquinas y movimiento:** ${some('es', 'ningún token', [z.spacing.length, `${n(z.spacing.length, 'token', 'tokens')} de espacio`], [z.radius.length, `${n(z.radius.length, 'token', 'tokens')} de esquina`], [z.motion.length, `${n(z.motion.length, 'token', 'tokens')} de duración`])}; ${some('es', 'ningún valor suelto', [z.looseRadius, n(z.looseRadius, 'esquina suelta', 'esquinas sueltas')], [z.looseMotion, n(z.looseMotion, 'duración suelta', 'duraciones sueltas')])}.`,
     copy: (yes) => `**Textos:** ${yes ? 'salen de un catálogo de traducciones' : 'no hay catálogo de traducciones'}.`,
     docs: (d) => `**Documentos que leer antes:** ${d.map((x) => `[${x}](../${x})`).join(', ')}.`,
     pattern: { menu: 'menús hechos a mano', dialog: 'diálogos hechos a mano', select: 'selects nativos', fixedBottom: 'barras inferiores locales' },

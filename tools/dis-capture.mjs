@@ -12,8 +12,8 @@
 //         (SendKeys syntax: "{TAB}", "{ESC}", "^b"; click coordinates relative to the window).
 //         Without a trigger it measures stability: anything that changes on screen while nothing is done
 //         (--focus brings the window to the front first; frames are read from the screen, so it must be visible).
-// compare before and after of a change, from two manifests or PNGs of the same size, on any platform: a page for
-//         the user with what changed framed, and a verdict. With --expect (the area meant to change, repeatable) it
+// compare before and after of a change, from two manifests or PNGs of the same width, on any platform: a page for
+//         the user with what changed framed and what only moved, and a verdict. With --expect (the area meant to change, repeatable) it
 //         also says what changed outside it (dis-compare.mjs).
 //
 // Writes the images and a manifest (dis-capture-<stamp>.json) to --out (default: <app>/.design-intelligence/evidence,
@@ -84,19 +84,21 @@ export function decodePng(buf) {
     const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
     const out = data.subarray(y * stride, (y + 1) * stride);
     const up = y ? data.subarray((y - 1) * stride, y * stride) : null;
-    for (let x = 0; x < stride; x++) {
-      const a = x >= channels ? out[x - channels] : 0;
-      const b = up ? up[x] : 0;
-      const c = up && x >= channels ? up[x - channels] : 0;
-      let p = line[x];
-      if (filter === 1) p += a;
-      else if (filter === 2) p += b;
-      else if (filter === 3) p += (a + b) >> 1;
-      else if (filter === 4) {
-        const e = a + b - c, pa = Math.abs(e - a), pb = Math.abs(e - b), pc = Math.abs(e - c);
-        p += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+    // One loop per filter: a capture has millions of bytes and this is where the time goes.
+    if (filter === 0 || (filter === 2 && !up)) line.copy(out);
+    else if (filter === 2) for (let x = 0; x < stride; x++) out[x] = line[x] + up[x];
+    else if (filter === 1 || (filter === 4 && !up)) {
+      for (let x = 0; x < channels; x++) out[x] = line[x];
+      for (let x = channels; x < stride; x++) out[x] = line[x] + out[x - channels];
+    } else if (filter === 3) {
+      for (let x = 0; x < stride; x++) out[x] = line[x] + (((x < channels ? 0 : out[x - channels]) + (up ? up[x] : 0)) >> 1);
+    } else {
+      for (let x = 0; x < channels; x++) out[x] = line[x] + up[x];
+      for (let x = channels; x < stride; x++) {
+        const a = out[x - channels], b = up[x], c = up[x - channels];
+        const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - c - c);
+        out[x] = line[x] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
       }
-      out[x] = p & 0xff;
     }
   }
   return { width, height, channels, data };

@@ -138,7 +138,7 @@ if (event === 'PreToolUse' || event === 'PostToolUse') {
     const where = (app) =>
       app
         ? `${norm(app)}/.design-intelligence/direction.md (with its confirmed preferences) and reuse what ${norm(app)}/.design-intelligence/components.md lists`
-        : 'no .design-intelligence/direction.md exists for this app yet: follow the initialization in SKILL.md before changing its look';
+        : 'no .design-intelligence/direction.md exists for this app yet: follow the initialization in SKILL.md (tools/dis-init.mjs drafts it from the code) before changing its look';
     out({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',

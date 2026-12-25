@@ -763,6 +763,32 @@ test('colours are compared as people see them, however they are written', async 
   for (const other of ['red', 'rgb(var(--x))', 'rgb(from red r g b)', '#12345', 'oklch(none 0 0)', '']) assert.equal(parseColour(other), null, other);
 });
 
+test('dis-init drafts the design record, and only the user can make it count', async () => {
+  const app = makeApp();
+  fs.rmSync(path.join(app, '.design-intelligence'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'src/About.svelte'), '<select><option>{one}</option></select>\n<style>\n  p { color: #f59e0a; font-family: "Inter", sans-serif; }\n</style>\n');
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-init.mjs'), '--app', app, ...args], { encoding: 'utf8' });
+  const dir = path.join(app, '.design-intelligence');
+
+  assert.match(run('--dry-run', '--lang', 'es').stdout, /1 color con nombre \(`--accent`\); 1 color suelto en 1 archivo\./);
+  assert.ok(!fs.existsSync(dir), 'a dry run writes nothing');
+
+  assert.equal(run().status, 0);
+  const draft = fs.readFileSync(path.join(dir, 'direction.draft.md'), 'utf8');
+  assert.match(draft, /`#f59e0a` × 1: var\(--accent\), same value/);
+  assert.match(draft, /`"Inter", sans-serif`/);
+  assert.match(draft, /native selects:\*\* `src\/About\.svelte`/);
+  assert.match(draft, /"globalsCss": "src\/theme\.css"/);
+  assert.match(fs.readFileSync(path.join(dir, 'components.draft.md'), 'utf8'), /\[`PrimaryButton`\]\(\.\.\/src\/PrimaryButton\.svelte\) \| 2 files/);
+
+  const { findApp } = await import('../tools/dis-lint.mjs');
+  assert.equal(findApp(path.join(app, 'src/About.svelte')), null, 'a draft is not an accepted direction');
+  const again = run();
+  assert.equal(again.status, 2);
+  assert.match(again.stderr, /direction\.draft\.md already exists and is never overwritten/);
+  assert.equal(run('--lang', 'fr').status, 2);
+});
+
 test('reply: valid reports are accepted however their list and headings are written', () => {
   const app = makeApp();
   const git = (...a) => spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.com', ...a], { cwd: app });

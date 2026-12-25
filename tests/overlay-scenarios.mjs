@@ -22,6 +22,14 @@ try {
   const found = await page.evaluate(() => window.disOverlayCheck({ settle: 40 }));
   const result = Object.fromEntries(found.map((r) => [r.trigger, r.ok]));
   assert.deepEqual(result, { first: true, second: true, cut: false, panel: true, side: false }, JSON.stringify(found));
+  // A popup that fades out slowly, with a backdrop over the page: the next one waits for it.
+  await page.setContent(`<style>[data-fade]{position:fixed;transition:opacity .3s}.closing{opacity:0}</style>${['one', 'two'].map((id) => `<button aria-haspopup="menu" onclick="${id}.hidden=false;${id}back.hidden=false">${id}</button>
+    <div id="${id}back" data-fade hidden style="inset:0;z-index:5;background:#0004"></div><div id="${id}" data-fade role="menu" hidden style="left:20px;top:60px;width:160px;height:120px;z-index:4">x</div>`).join('')}
+    <style>#one,#two{z-index:6!important}#oneback{z-index:7!important}#one{z-index:8!important}</style>`);
+  await page.evaluate(() => addEventListener('keydown', () => { for (const e of document.querySelectorAll('[data-fade]:not([hidden])')) { e.classList.add('closing'); setTimeout(() => { e.hidden = true; e.classList.remove('closing'); }, 300); } }));
+  await page.addScriptTag({ path: path.join(import.meta.dirname, '..', 'tools', 'dis-overlay-check.js') });
+  const faded = await page.evaluate(() => window.disOverlayCheck());
+  assert.deepEqual(faded.map((r) => [r.trigger, r.ok]), [['one', true], ['two', true]], JSON.stringify(faded));
   assert.equal(await page.evaluate(() => document.querySelectorAll(':popover-open').length), 0, 'every popup is closed');
   console.log('PASS  popups open one at a time, the cut ones are reported and triggers out of view are left for later');
 } finally {

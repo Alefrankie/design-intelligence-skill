@@ -15,15 +15,20 @@ window.disOverlayCheck = async function disOverlayCheck({ sideEffects = [], sett
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
   const open = (el) => el.isConnected && visible(el) && el.matches(popupSel);
+  // Waits until the popup is gone and nothing is still fading, such as its backdrop: never longer than `most`.
+  const gone = async (popup, most) => {
+    const fading = () => document.getAnimations().some((a) => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity);
+    for (const start = performance.now(); performance.now() - start < most && (open(popup) || fading()); ) await sleep(20);
+  };
   const close = async (popup, trigger) => {
     document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await sleep(settle);
+    await gone(popup, popup.matches(':popover-open, dialog[open]') ? Math.min(100, settle) : settle);
     if (!open(popup)) return;
     // The browser closes native popovers and dialogs only on a real key press; one left open would cover the next.
     if (popup.matches(':popover-open')) popup.hidePopover();
     else if (popup.matches('dialog[open]')) popup.close();
     else trigger.click();
-    await sleep(settle);
+    await gone(popup, settle);
   };
   const triggers = [...document.querySelectorAll('[aria-haspopup]')].filter((el) => visible(el) && inView(el) && !el.disabled);
   const results = [];

@@ -658,6 +658,46 @@ test('dis-lint finds the text people read in Svelte, Vue, Astro and HTML, and on
   assert.deepEqual(await lintText('a.html', '<!doctype html>\n<!-- <select> Hello -->\n<div style="color:#fff">%app.body%</div>'), ['3 hex']);
 });
 
+test('dis-lint reads the text of React code, not its operators or types', async () => {
+  const code = [
+    'const ok = (a: Promise<void> | Set<string>) => a > 1 && total < 3;',
+    'const pick = <T,>(items: T[]): Promise<T> => load(items);',
+    'function App() {',
+    '  return items.length > 0 && <List<Item> items={items} render={(x) => <b title="Remove">{x}</b>}>',
+    '    <p>',
+    '      Don\'t lose your work',
+    '    </p>',
+    '    {open ? <i>Open now</i> : null} {/* Not this */} {"Or this"} {t("not.this")}',
+    '    <code>npm run dev</code><Trans>Already translated</Trans> <b>My Shop</b> &nbsp;',
+    '  </List>;',
+    '}',
+  ].join('\n');
+  assert.deepEqual(await lintText('A.tsx', code), ['4 copy', '6 copy', '8 copy', '8 copy']);
+  assert.deepEqual(await lintText('A.tsx', code, { catalog: false }), [], 'an app in one language has no catalog to use');
+  assert.deepEqual(await lintText('A.tsx', 'return <div><p>Half written'), [], 'an unfinished file is not an error');
+  const nested = '{a && <div>'.repeat(40);
+  const start = performance.now();
+  await lintText('A.tsx', `const x = <div>${nested}`);
+  assert.ok(performance.now() - start < 1000, 'nor does it take long');
+});
+
+test('dis-lint asks React for spacing tokens only in an app that has them, and skips block comments', async () => {
+  const code = '/* color: "#fff"\n   padding: 12 */\n<i accept="image/*" style={{ padding: 12, color: "#fff" }} />; /* "#000" */ // api/*\nconst c = "red"; /* */';
+  assert.deepEqual(await lintText('A.jsx', code), ['3 hex', '3 spacing']);
+  assert.deepEqual(await lintText('A.jsx', code, { tokens: '' }), ['3 hex']);
+});
+
+test('dis-lint finds loose values inside Tailwind classes and corners in every technology', async () => {
+  const classes = 'class="bg-[#fafafa] hover:text-[#333]/80 rounded-t-[14px] rounded-[4px] duration-[250ms] w-[320px] px-[13px]"';
+  for (const [name, text] of [['a.svelte', `<p ${classes}></p>`], ['A.tsx', `<p ${classes} />`]]) {
+    assert.deepEqual((await lintText(name, text)).sort(), ['1 hex', '1 hex', '1 motion', '1 radius', '1 spacing'], name);
+  }
+  for (const [name, text] of [['A.tsx', '<p style={{ borderRadius: 14 }} />'], ['A.swift', 'card.cornerRadius(14)'], ['A.kt', 'RoundedCornerShape(14.dp)'], ['a.dart', 'BorderRadius.circular(14)']]) {
+    assert.deepEqual(await lintText(name, text), ['1 radius'], name);
+    assert.deepEqual(await lintText(name, text.replace('14', '4')), [], name);
+  }
+});
+
 test('dis-lint: a stylesheet with thousands of findings stays well inside the hook limit', async () => {
   const css = Array.from({ length: 8000 }, () => 'a {\n  color: #ff0000;\n}\n').join('');
   const start = performance.now();

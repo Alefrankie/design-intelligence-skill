@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { jsxText } from './dis-jsx.mjs';
 import { cssTokens, suggester } from './dis-tokens.mjs';
 
 const RULES = {
@@ -177,6 +178,20 @@ function visibleText(markup) {
   return out;
 }
 
+/** Values written inside Tailwind classes, such as `bg-[#fff]` or `rounded-[14px]`: [[rule, value, position]]. */
+function* classValues(text) {
+  for (const m of text.matchAll(/(?<=[\w-]-\[)(?:#[0-9a-fA-F]{3,8}|\d*\.?\d+(?:px|rem|ms|s))(?=\])/g)) {
+    const utility = text.slice(Math.max(0, m.index - 40), m.index).match(/([a-z][a-z-]*)-\[$/)?.[1] ?? '';
+    const size = parseFloat(m[0]) * (m[0].endsWith('rem') ? 16 : 1);
+    if (m[0][0] === '#') yield ['hex', m[0], m.index];
+    else if (/s$/.test(m[0])) {
+      if (/^(?:duration|delay)$/.test(utility)) yield ['motion', m[0], m.index];
+    } else if (/^rounded\b/.test(utility)) {
+      if (size >= 10 && size < 999) yield ['radius', m[0], m.index];
+    } else if (/^(?:p|m|gap|space)[xytrblse]?(?:-[xy])?$/.test(utility) && size >= 2) yield ['spacing', m[0], m.index];
+  }
+}
+
 /** Runs `find(app, cfg)` once per app. */
 const perApp = (find) => {
   const known = new Map();
@@ -205,6 +220,7 @@ export const wording = perApp((app, cfg) => {
   const library = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((n) => /i18n|intl|paraglide|lingui/i.test(n));
   return { catalog: library || folders.some((d) => fs.existsSync(d)), name: letters(pkg.name) };
 });
+const short = (words) => (words.length > 60 ? `${words.slice(0, 57)}…` : words);
 const letters = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\d]/gu, '');
 
 /** The findings of one file. `source` checks another version of it, such as the one about to be committed. */
@@ -214,7 +230,8 @@ export function lintFile(file, app, cfg, globals, source) {
   const allowed = (rule) => cfg.allow[rule].some((r) => r.test(rel));
   const text = source ?? fs.readFileSync(file, 'utf8');
   if (file.endsWith('.rs')) return lintRust(text, file, cfg, allowed);
-  if (/\.(tsx|jsx|swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed, /\.(tsx|jsx)$/i.test(file) ? (kind, value) => suggestions(app, cfg)(kind, value) : undefined);
+  if (/\.(swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed);
+  if (/\.(tsx|jsx)$/i.test(file)) return lintCode(text, file, cfg, allowed, { token: (kind, value) => suggestions(app, cfg)(kind, value), spacing: hasSpacingTokens(app, cfg), ...wording(app, cfg) });
   const isCss = /\.(?:s?css|sass|less)$/i.test(file);
   const isGlobalCss = norm(path.resolve(file)) === norm(path.resolve(app, cfg.globalsCss));
   const lines = text.split('\n');
@@ -280,9 +297,10 @@ export function lintFile(file, app, cfg, globals, source) {
     for (const m of markup.matchAll(/<dialog\b|role="dialog"|role="alertdialog"/g)) add('dialog', m.index);
     for (const m of markup.matchAll(/role="(?:menu|listbox)"|\spopover(?:=|[\s>])/g)) add('menu', m.index);
     for (const m of withoutExpressions(markup).matchAll(/(?<![\w:-])style=(["'])(.*?)\1/gs)) checkValues(declarations(m[2]), m.index + m[0].length - 1 - m[2].length);
+    for (const [rule, value, at] of classValues(markup)) if (rule !== 'spacing' || checkSpacing) add(rule, at, () => ` (${value}${token(rule, value)})`);
     const { catalog, name } = wording(app, cfg);
     // The product's own name is the same in every language.
-    if (catalog) for (const { text: words, at } of visibleText(markup)) if (letters(words) !== name) add('copy', at, ` ("${words.length > 60 ? `${words.slice(0, 57)}…` : words}")`);
+    if (catalog) for (const { text: words, at } of visibleText(markup)) if (letters(words) !== name) add('copy', at, ` ("${short(words)}")`);
     // A menu item whose handler asks again in a separate dialog instead of the item's in-sheet confirm.
     const script = (text.match(/<script[^>]*>([\s\S]*?)<\/script>/) ?? [, ''])[1];
     for (const m of text.matchAll(/onselect:\s*(?:\(\)\s*=>\s*)?(?:void\s+)?([A-Za-z_$][\w$]*)/g)) {
@@ -335,8 +353,10 @@ export function lintRust(text, file, cfg, allowed) {
  * Component code: React/JSX, SwiftUI, Jetpack Compose and Flutter. The same rules as
  * everywhere else: literal colours, motion durations, spacing and visible text, and hand-made overlays.
  */
-export function lintCode(text, file, cfg, allowed, token = () => '') {
+export function lintCode(text, file, cfg, allowed, { token = () => '', spacing = true, catalog = true, name = '' } = {}) {
   const lines = text.split('\n');
+  // Without block comments, but not fooled by the `/*` in `"image/*"`.
+  const plain = text.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1|(?<!:)\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (s) => (s.startsWith('/*') ? blank(s) : s)).split('\n');
   const out = [];
   const add = (rule, n, extra = '') => {
     if (/dis-lint-ignore/.test(lines[n - 1] ?? '')) return;
@@ -346,27 +366,39 @@ export function lintCode(text, file, cfg, allowed, token = () => '') {
   const web = ['.tsx', '.jsx'].includes(ext);
   for (let i = 0; i < lines.length; i++) {
     const n = i + 1;
-    const ln = lines[i].replace(/(?<!:)\/\/.*$/, '');
+    const ln = plain[i].replace(/(?<!:)\/\/.*$/, '');
     if (/^\s*(export\s+)?(const|let|val|static\s+const|static\s+let)\s+[A-Z_][A-Z0-9_]*\s*[:=]/.test(ln)) continue; // token definitions
     // Colours: '#abc' in strings, rgb()/hsl(), Color(0xFF…), Color(red: …), Color.fromARGB(…).
     for (const m of ln.matchAll(/["'`]#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(\s*\d|\bColor\(\s*0x[0-9a-fA-F]+|\bColor\(\s*red:|\bColor\.fromA?RGBO?\(/g)) add('hex', n, ` (${m[0]}…${token('hex', m[0].slice(1))})`);
     // Durations: '200ms' in strings, duration: 300 / Duration(milliseconds: 300) / tween(300) / .easeInOut(duration: 0.3).
-    for (const m of ln.matchAll(/["'`][^"'`]*\b\d+m?s\b[^"'`]*["'`]|\bDuration\(\s*milliseconds:\s*\d|\btween\(\s*(?:durationMillis\s*=\s*)?\d|\bduration:\s*[\d.]+|\bdurationMillis\s*=\s*\d/g)) {
+    for (const m of ln.replace(/-\[[^\]]*\]/g, blank).matchAll(/["'`][^"'`]*\b\d+m?s\b[^"'`]*["'`]|\bDuration\(\s*milliseconds:\s*\d|\btween\(\s*(?:durationMillis\s*=\s*)?\d|\bduration:\s*[\d.]+|\bdurationMillis\s*=\s*\d/g)) {
       if (/transition|animation|duration|tween|Duration/i.test(ln)) add('motion', n, ` (${m[0].trim()})`);
     }
     // Spacing: style={{ padding: 12 }}, .padding(12), Modifier.padding(12.dp), EdgeInsets.all(12), SizedBox(height: 12).
     for (const m of ln.matchAll(/\b(?:padding|margin|gap)\w*\s*[:(]\s*['"]?(\d+(?:\.\d+)?)(?:px|\.dp)?['"]?|\bEdgeInsets\.\w+\(\s*(\d+)|\bSizedBox\(\s*(?:height|width):\s*(\d+)/g)) {
-      if (Number(m[1] ?? m[2] ?? m[3]) >= 2) add('spacing', n, ` (${m[0]}…)`);
+      if (spacing && Number(m[1] ?? m[2] ?? m[3]) >= 2) add('spacing', n, ` (${m[0]}…)`);
     }
-    // Visible text: Text("…") in SwiftUI/Compose/Flutter, JSX text between tags.
+    // Corners: borderRadius: 14, .cornerRadius(14), RoundedCornerShape(14.dp), BorderRadius.circular(14).
+    for (const m of ln.matchAll(/\b(?:border\w*Radius:\s*['"]?|cornerRadius[(:]\s*|RoundedCornerShape\(\s*|(?:Border)?Radius\.circular\(\s*)(\d+(?:\.\d+)?)(?:px|\.dp)?(?![\w%.])/g)) {
+      if (Number(m[1]) >= 10 && Number(m[1]) < 999) add('radius', n, ` (${m[0]}${token('radius', `${m[1]}px`)})`);
+    }
+    // Visible text: Text("…") in SwiftUI/Compose/Flutter. React is read as a whole below.
     for (const m of ln.matchAll(/\bText\(\s*["']((?:[^"'\\]|\\.)*)["']/g)) if (/\p{L}{2,}/u.test(m[1])) add('copy', n, ` ("${m[1]}")`);
     if (web) {
-      for (const m of ln.matchAll(/>\s*([^<>{}\n]*\p{L}{2,}[^<>{}\n]*?)\s*</gu)) if (!/^[\s\d\W]*$/u.test(m[1])) add('copy', n, ` ("${m[1].trim()}")`);
+      for (const [rule, value] of classValues(ln)) if (rule !== 'spacing' || spacing) add(rule, n, ` (${value}${token(rule, value)})`);
       for (const m of ln.matchAll(/role=["'](?:menu|listbox|dialog)["']|\bcreatePortal\(/g)) add('menu', n, ` (${m[0]})`);
     }
     if (/\b(?:DropdownMenu|Popup|showMenu|PopupMenuButton)\b|\.popover\(|\.contextMenu\b/.test(ln) && !web) add('menu', n, ' (overlay built in place)');
   }
-  return out;
+  if (web && catalog) {
+    let n = 1;
+    let from = 0;
+    for (const { text: words, at } of jsxText(text)) {
+      for (let next; (next = text.indexOf('\n', from)) >= 0 && next < at; from = next + 1) n++;
+      if (letters(words) !== name) add('copy', n, ` ("${short(words)}")`);
+    }
+  }
+  return out.sort((x, y) => x.line - y.line);
 }
 
 function unusedComponents(app, cfg) {

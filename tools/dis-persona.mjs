@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { escapeHtml } from './dis-page.mjs';
 
 /** Whether an address is this machine. A simulation signs up, posts and deletes: never on a live site. */
 export function isLocal(base) {
@@ -20,7 +21,8 @@ export function isLocal(base) {
 	return hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
 }
 
-function loadPlaywright(app) {
+/** The Playwright installed in an app. */
+export function loadPlaywright(app) {
 	const require = createRequire(path.join(path.resolve(app), 'package.json'));
 	for (const name of ['@playwright/test', 'playwright', 'playwright-core']) {
 		try {
@@ -31,8 +33,6 @@ function loadPlaywright(app) {
 	}
 	throw new Error(`Playwright is not installed in ${app}. Install it there, or drive the app with another browser tool.`);
 }
-
-const escapeHtml = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 /**
  * app: folder whose Playwright is used. base: address of the test instance.

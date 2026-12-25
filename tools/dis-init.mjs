@@ -24,7 +24,7 @@ const TAILWIND_SIZE = /(?<![\w-])text-(?:xs|sm|base|lg|[2-9]?xl|\[\d*\.?\d+(?:px
 const exists = (...p) => fs.existsSync(path.join(...p));
 
 /** Where the interface lives: what lint.json says, or else the usual folders. */
-function layout(app) {
+export function layout(app) {
   const cfg = loadConfig(app);
   if (exists(app, '.design-intelligence', 'lint.json')) return cfg;
   const src = exists(app, 'src') ? 'src' : exists(app, 'lib', 'main.dart') ? 'lib' : '.';
@@ -69,6 +69,8 @@ export function survey(app) {
     return [...seen].sort((a, b) => b[1] - a[1]).map(([v]) => v);
   };
 
+  const sizeList = tally(/(?<![\w-])font-size\s*:\s*([^;}{]+)/gi);
+
   // A component is used where its tag is written, whatever its import looks like (aliases, barrels, auto-imports).
   const pascal = (s) => s.replace(/(^|[-_.])(\w)/g, (_, __, c) => c.toUpperCase());
   const uiFiles = all.filter((f) => /\.(svelte|vue|astro|tsx|jsx)$/i.test(f));
@@ -102,7 +104,9 @@ export function survey(app) {
     dark: byKind.hex.some((t) => t.dark) || /prefers-color-scheme:\s*dark/.test(css) || uiFiles.some((f) => /[\s"'`]dark:[a-z]/.test(read(f))),
     fonts: [...tokens].filter(([n]) => /^--(font|ff)(?!-(size|weight|feature|variation))/.test(n)).map(([, v]) => v[0].value).filter((v) => /[a-z]{3}/i.test(v) && !v.startsWith('var(')).concat(tally(/(?<![\w-])font-family\s*:\s*([^;}{]+)/gi)).filter((v, i, all) => all.findIndex((x) => family(x) === family(v)) === i).slice(0, 5),
     classSizes: [...sizes].sort((a, b) => b[1] - a[1]).map(([name]) => name),
-    fontSizes: tally(/(?<![\w-])font-size\s*:\s*([^;}{]+)/gi).length,
+    fontSizes: sizeList.length,
+    sizeList,
+    sizeTokens: [...tokens].filter(([name, [{ value }]]) => /^--(text|font-size|fs)-/.test(name) && /^(?:clamp\(|[\d.]+(?:px|rem|em)$)/.test(value)).map(([name]) => name),
     patterns: ['menu', 'dialog', 'select', 'fixedBottom'].map((rule) => ({ rule, files: [...new Set(findings.filter((f) => f.rule === rule && inPlace(f.file)).map((f) => f.file))] })).filter((p) => p.files.length),
     catalog: wording(app, cfg).catalog,
     components,

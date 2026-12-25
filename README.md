@@ -10,7 +10,7 @@ You ask for a change as usual. The agent follows the art direction you approved,
 
 It works with Claude Code, Codex and Gemini/Antigravity, on any platform (web, Rust/GPUI, SwiftUI, Jetpack Compose, Flutter, WinUI…), and stays out of the way for backend, data and tooling work.
 
-[Install](#install) · [Using it in an app](#using-it-in-an-app) · [User simulation](#user-simulation) · [Checking every commit](#checking-every-commit) · [Tools](#tools) · [How it works](#how-it-works)
+[Install](#install) · [Using it in an app](#using-it-in-an-app) · [User simulation](#user-simulation) · [Pages you can ask for](#pages-you-can-ask-for) · [Checking every commit](#checking-every-commit) · [Tools](#tools) · [How it works](#how-it-works)
 
 ## Requirements
 
@@ -119,6 +119,20 @@ You do not have to ask for the small version: after every UI change, DIS uses th
 
 It needs Playwright in the app.
 
+## Pages you can ask for
+
+Each one is a single page, in English or Spanish, that your agent writes when you ask for it in your own words. The first two it also uses on its own.
+
+| Ask for | You get | Tool |
+| --- | --- | --- |
+| *"Show me this screen in all its versions"* | The screen on a phone, in the other theme, with text at 200%, at 320 px, with longer texts and on a desktop, with what goes off the screen, is cut or is hard to read marked on it. | [`dis-views`](tools/dis-views.mjs) |
+| *"Show me options before you build it"* | Two to four solutions drawn with your app's colours, with what is for and against each. You answer A, B or C, and the decision is kept so nobody asks again. | [`dis-options`](tools/dis-options.mjs) |
+| *"Tidy up the colours"* | The colours written by hand, grouped by how similar they look. You choose which groups become a named colour; only then is the code changed. | [`dis-palette`](tools/dis-palette.mjs) |
+| *"Show me the design of the app"* | The direction, colours, type and shared components on one page, read from the code. | [`dis-guide`](tools/dis-guide.mjs) |
+| *"Is the design getting better or worse?"* | How the design findings changed over the last weeks of git history, next to how much the app grew. | [`dis-trend`](tools/dis-trend.mjs) |
+
+`dis-options` and `dis-trend` work with any technology; the other three are for web apps. `dis-views`, and the drawings of components in `dis-guide`, need Playwright in the app and the app running on your machine. They never open a live site.
+
 ## Checking every commit
 
 The hook only sees what Claude Code and Codex edit. To check every commit of a repository, by hand or from any tool, run this inside it:
@@ -221,6 +235,7 @@ node --test tests/                            # installer, hook, lint, drafts, c
 powershell -File tests/capture-scenarios.ps1  # live window capture scenarios (Windows)
 node tests/overlay-scenarios.mjs --app <dir>  # popup check in a browser (an app with Playwright)
 node tests/persona-scenarios.mjs --app <dir>  # user simulation helpers in a browser (an app with Playwright)
+node tests/views-scenarios.mjs --app <dir>    # every version of a screen, and components drawn, in a browser (an app with Playwright)
 ```
 
 ## Project layout

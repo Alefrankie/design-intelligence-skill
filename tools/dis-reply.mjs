@@ -28,6 +28,9 @@ const CONTRADICTS = [
   [(rule) => rule === 'Overlays are never covered or cut', (v) => v.edges?.includes('may be cut') && v.edges],
   [(rule) => ['Hierarchy and reuse', 'Stable borders'].includes(rule), (v) => /^(no visible|unproven)/.test(v.focus) && v.focus],
   [(rule) => rule === 'Layout stability', (v) => v.stability?.startsWith('changed') && v.stability],
+  [(rule) => rule === 'Contrast', (v) => v.contrast?.startsWith('fails') && v.contrast],
+  [(rule) => rule === 'Text scaling', (v) => v.scaling?.startsWith('fails') && v.scaling],
+  [(rule) => rule === 'Text expansion', (v) => v.expansion?.startsWith('fails') && v.expansion],
   [() => true, (v) => v.render],
 ];
 

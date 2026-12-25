@@ -129,7 +129,7 @@ export function textOf(file) {
 const blank = (s) => s.replace(/[^\n]/g, ' ');
 const STYLE = /<style[^>]*>([\s\S]*?)<\/style>/gi;
 
-function styleRanges(text, isCss) {
+export function styleRanges(text, isCss) {
   if (isCss) return [[0, text.length]];
   return [...text.matchAll(STYLE)].map((m) => [m.index + m[0].indexOf('>') + 1, m.index + m[0].length - '</style>'.length]);
 }
@@ -143,7 +143,7 @@ export function plainCss(css, slashComments) {
  * The declarations of a stylesheet: [{ prop, value, at }], `at` the position of the value. Selectors are left out, so
  * `#cafe { }` is not a colour, and so are token definitions (`--x`, `$x`, `@x`), the one place literals belong.
  */
-function declarations(css, indented) {
+export function declarations(css, indented) {
   const out = [];
   const add = (part, start) => {
     const m = part.match(/^\s*([\w-]+)\s*:([\s\S]*)$/);
@@ -204,7 +204,7 @@ function visibleText(markup) {
 }
 
 /** Values written inside Tailwind classes, such as `bg-[#fff]` or `rounded-[14px]`: [[rule, value, position]]. */
-function* classValues(text) {
+export function* classValues(text) {
   for (const m of text.matchAll(/(?<=[\w-]-\[)(?:#[0-9a-fA-F]{3,8}|\d*\.?\d+(?:px|rem|ms|s))(?=\])/g)) {
     const utility = text.slice(Math.max(0, m.index - 40), m.index).match(/([a-z][a-z-]*)-\[$/)?.[1] ?? '';
     const size = parseFloat(m[0]) * (m[0].endsWith('rem') ? 16 : 1);

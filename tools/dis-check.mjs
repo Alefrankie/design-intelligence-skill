@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Stop, norm } from './dis-page.mjs';
 import { UI_FILE, findApp, globalClasses, lintFile, loadConfig, report } from './dis-lint.mjs';
 
 const USAGE = `Usage: node dis-check.mjs [--base <ref>] [--repo <folder>] [--install | --uninstall]
@@ -17,11 +18,10 @@ const USAGE = `Usage: node dis-check.mjs [--base <ref>] [--repo <folder>] [--ins
 
 Exit code: 0 nothing new, 1 new findings, 2 the command could not run.`;
 
-const norm = (p) => p.replace(/\\/g, '/');
 const MARK = '# DIS design check';
 
-class Stop extends Error {}
-function git(cwd, args, input) {
+/** Runs git and returns what it says, as bytes. */
+export function git(cwd, args, input) {
   const r = spawnSync('git', args, { cwd, input, maxBuffer: 1 << 30 });
   if (r.error) throw new Stop(`git could not run: ${r.error.message}`);
   if (r.status) throw new Stop(r.stderr.toString().trim() || `git ${args[0]} failed`);
@@ -29,7 +29,7 @@ function git(cwd, args, input) {
 }
 
 /** The content of many git objects with one process: Map of name -> text, without the ones that do not exist. */
-function contents(repo, names) {
+export function contents(repo, names) {
   const out = new Map();
   if (!names.length) return out;
   const each = [...new Set(names)].filter((n) => !/^0+$/.test(n)); // a new file has no content before
@@ -47,7 +47,7 @@ function contents(repo, names) {
 }
 
 /** The folder of the repository, found without starting git when its .git is in sight. */
-function topFolder(from) {
+export function topFolder(from) {
   if (!process.env.GIT_DIR) for (let d = from; d !== path.dirname(d); d = path.dirname(d)) if (fs.existsSync(path.join(d, '.git'))) return d;
   return path.resolve(git(from, ['rev-parse', '--show-toplevel']).toString().trim());
 }

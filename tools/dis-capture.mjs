@@ -34,6 +34,9 @@ import { findApp } from './dis-lint.mjs';
 const HERE = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const CHANGE = 0.0005; // fraction of sampled pixels; below this a frame counts as unchanged
 
+/** The area that covers the changes of these frames: [x, y, w, h], or null without frames. */
+const region = (frames) => frames.reduce((b, [, , x, y, w, h]) => (b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[0] + b[2], x + w) - Math.min(b[0], x), Math.max(b[1] + b[3], y + h) - Math.min(b[1], y)] : [x, y, w, h]), null);
+
 /** Turns raw frame stats into verdicts the hook and the agent can rely on. */
 export function analyse(m, { key = '', click = '' } = {}) {
   const verdicts = {};
@@ -41,21 +44,24 @@ export function analyse(m, { key = '', click = '' } = {}) {
   if (m.mode !== 'frames') return verdicts;
   const [cx, cy, cw, ch] = m.window.client ?? [0, 0, m.window.rect[2], m.window.rect[3]];
   const after = (m.frame_stats ?? []).filter(([t]) => m.trigger_ms == null || t >= m.trigger_ms);
-  const moving = after.filter(([, c]) => c > CHANGE);
+  // What already moved before the trigger (a spinner, a clock) is not an answer to it: only a change beyond that area is.
+  const own = m.trigger_ms == null ? null : region((m.frame_stats ?? []).filter(([t, c]) => t < m.trigger_ms && c > CHANGE));
+  const beyond = ([, , x, y, w, h]) => x < own[0] - 2 || y < own[1] - 2 || x + w > own[0] + own[2] + 2 || y + h > own[1] + own[3] + 2;
+  const moving = after.filter((f) => f[1] > CHANGE && (!own || beyond(f)));
   const span = moving.length ? moving[moving.length - 1][0] - moving[0][0] : 0;
-  const box = moving.reduce((b, [, , x, y, w, h]) => (b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[0] + b[2], x + w) - Math.min(b[0], x), Math.max(b[1] + b[3], y + h) - Math.min(b[1], y)] : [x, y, w, h]), null);
+  const box = region(moving);
   if (m.trigger_ms == null) {
     verdicts.stability = moving.length ? `changed without interaction in ${moving.length} frame(s), region ${box.join(',')}: loading shift, live content or a running animation` : 'stable: nothing moved';
     return verdicts;
   }
-  if (!moving.length) verdicts.motion = 'none: nothing changed after the trigger';
+  if (!moving.length) verdicts.motion = own ? `unproven: only the area that already moved before the trigger (${own.join(',')}) changed; stop that movement and capture again` : 'none: nothing changed after the trigger';
   else if (moving.length >= 3 && span >= 80) verdicts.motion = `animated: ${moving.length} changing frames over ${span} ms`;
   else verdicts.motion = `cut: the change happened in ${moving.length} frame(s) over ${span} ms, not a perceptible transition`;
   if (box) {
     const edges = [box[0] <= cx + 2 && 'left', box[1] <= cy + 2 && 'top', box[0] + box[2] >= cx + cw - 2 && 'right', box[1] + box[3] >= cy + ch - 2 && 'bottom'].filter(Boolean);
     verdicts.edges = edges.length ? `the change reaches the window's ${edges.join(' and ')} edge: an overlay there may be cut` : 'inside the window';
   }
-  if (/\{TAB\}|\+\{TAB\}/i.test(key)) verdicts.focus = moving.length ? `focus indicator visible (region ${box.join(',')})` : 'no visible focus indicator: Tab changed nothing on screen';
+  if (/\{TAB\}|\+\{TAB\}/i.test(key)) verdicts.focus = moving.length ? `focus indicator visible (region ${box.join(',')})` : own ? `unproven: Tab changed nothing beyond the area that already moved (${own.join(',')})` : 'no visible focus indicator: Tab changed nothing on screen';
   return verdicts;
 }
 
@@ -221,6 +227,13 @@ function main() {
     console.log(why);
     process.exit(2);
   };
+  // A misspelled option would capture something else without saying so.
+  const known = ['pid', 'window', 'duration', 'key', 'click', 'at', 'out'];
+  for (let i = 3; i < process.argv.length; i++) {
+    if (process.argv[i] === '--focus') continue;
+    if (!known.includes(process.argv[i].replace(/^--/, '')) || !process.argv[i].startsWith('--')) wrong(`unknown option ${process.argv[i]}. The options are ${known.map((k) => `--${k}`).join(', ')} and --focus.`);
+    if (process.argv[++i] == null) wrong(`${process.argv[i - 1]} needs a value.`);
+  }
   const [duration, at] = [Number(arg('duration', 800)), Number(arg('at', 150))];
   if (!(duration > 0) || !(at >= 0)) wrong('--duration and --at are milliseconds, such as --duration 800.');
   if (arg('click') && !/^\d+,\d+$/.test(arg('click'))) wrong('--click is x,y inside the window, such as --click 120,48.');

@@ -26,7 +26,7 @@ const MANIFEST_REF = /dis-capture-[\w.-]+\.json/gi;
 const CONTRADICTS = [
   [(rule, tag) => tag === 'motion', (v) => v.motion && !v.motion.startsWith('animated') && `motion verdict is "${v.motion}"`],
   [(rule) => rule === 'Overlays are never covered or cut', (v) => v.edges?.includes('may be cut') && v.edges],
-  [(rule) => ['Hierarchy and reuse', 'Stable borders'].includes(rule), (v) => v.focus?.startsWith('no visible') && v.focus],
+  [(rule) => ['Hierarchy and reuse', 'Stable borders'].includes(rule), (v) => /^(no visible|unproven)/.test(v.focus) && v.focus],
   [(rule) => rule === 'Layout stability', (v) => v.stability?.startsWith('changed') && v.stability],
   [() => true, (v) => v.render],
 ];

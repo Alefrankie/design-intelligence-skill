@@ -325,6 +325,12 @@ test('capture analysis turns frames into verdicts', async () => {
   assert.match(analyse({ ...base, frame_stats: frames([[120, 0.05, [300, 50, 100, 80]]]) }).edges, /right edge/);
   assert.match(analyse({ ...base, frame_stats: frames([[120, 0]]) }, { key: '{TAB}' }).focus, /^no visible focus/);
   assert.match(analyse({ ...base, trigger_ms: undefined, frame_stats: frames([[50, 0.01]]) }).stability, /^changed/);
+  // A spinner that was already turning is not an answer to the key; a change somewhere else is.
+  const spinner = (t) => [t, 0.01, [10, 10, 20, 20]];
+  const busy = analyse({ ...base, frame_stats: frames([spinner(40), spinner(80), spinner(120), spinner(160), spinner(240)]) }, { key: '{TAB}' });
+  assert.match(busy.motion, /^unproven: only the area that already moved/);
+  assert.match(busy.focus, /^unproven/);
+  assert.match(analyse({ ...base, frame_stats: frames([spinner(40), [120, 0.02, [10, 10, 200, 90]], spinner(160)]) }, { key: '{TAB}' }).focus, /^focus indicator visible/);
   assert.match(analyse({ ...base, blank: true, frame_stats: [] }).render, /blank/);
 });
 

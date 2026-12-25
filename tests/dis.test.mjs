@@ -768,7 +768,71 @@ test('compare: frames what changed and tells the expected from the unexpected', 
   assert.match(html, /<section id="area-1">[\s\S]*?aspect-ratio:200\/120/);
 
   assert.match(compare({ before, after: before, out: dir }).verdicts.change, /^none/);
-  assert.throws(() => compare({ before, after: image('wide.png', [], 210), out: dir }), /different sizes \(200x120 and 210x120\)/);
+  assert.throws(() => compare({ before, after: image('wide.png', [], 210), out: dir }), /different widths \(200 and 210 px\)/);
+});
+
+test('compare: tells what changed from what only moved', async () => {
+  const { changedZones } = await import('../tools/dis-compare.mjs');
+  // A page of rows, each with a mark of its own, beside a column that stays put.
+  const page = (rows, height = 40 + rows.length * 30) => {
+    const [width, data] = [256, Buffer.alloc(256 * height * 3, 0xf0)];
+    const fill = (x, y, w, h, c) => { for (let r = y; r < Math.min(y + h, height); r++) data.fill(c, (r * width + x) * 3, (r * width + x + w) * 3); };
+    fill(0, 0, 64, height, 0xd0);
+    fill(10, 10, 30, 8, 0x20);
+    rows.forEach((n, i) => { for (let b = 0; b < 10; b++) if ((n * 37 + b * b) % 3) fill(70 + ((n * 13 + b * 7) % 90), 44 + i * 30 + b, 20 + ((n + b) % 9), 1, 0x20); });
+    return { width, height, channels: 3, data };
+  };
+  const all = [1, 2, 3, 4, 5, 6, 7, 8];
+  const near = ([x, y, w, h], [X, Y, W, H]) => x >= X - 2 && y >= Y - 2 && x + w <= X + W + 2 && y + h <= Y + H + 2;
+
+  const added = changedZones(page(all), page([1, 2, 30, 3, 4, 5, 6, 7, 8]));
+  assert.ok(added.zones.length && added.zones.every((z) => near(z, [64, 104, 192, 12])), JSON.stringify(added.zones));
+  assert.deepEqual(added.moved.map((m) => m.by), [30], 'the rows below are the same ones, lower');
+
+  const removed = changedZones(page(all), page([1, 2, 4, 5, 6, 7, 8]));
+  assert.deepEqual(removed.moved.map((m) => m.by), [-30]);
+  assert.ok(removed.zones.length && removed.rows.every((row) => row >= 104 && row < 116), 'what is gone is shown where it was');
+
+  const both = changedZones(page(all), page([30, 1, 2, 3, 4, 5, 31, 7, 8]));
+  assert.deepEqual(both.moved.map((m) => m.by), [30]);
+  assert.ok(both.zones.some((z) => near(z, [64, 44, 192, 12])) && both.zones.some((z) => near(z, [64, 224, 192, 12])), 'a change inside what moved is still a change');
+
+  // Nothing moved: what was erased is a change, however empty its place is now.
+  const erased = changedZones(page(all), page([1, 2, 3, 4, 5, 6, 7], 280));
+  assert.deepEqual(erased.moved, []);
+  assert.ok(erased.zones.length > 0);
+  assert.deepEqual(changedZones(page(all), page(all)), { share: 0, zones: [], rows: [], moved: [], hairlines: 0 });
+});
+
+test('capture: every PNG filter is read the same way', async () => {
+  const { decodePng } = await import('../tools/dis-capture.mjs');
+  const { encodePng } = await import('../tools/dis-compare.mjs');
+  const [width, height] = [7, 11];
+  const data = Buffer.from(Array.from({ length: width * height * 3 }, (_, i) => (i * i * 31 + i * 7) & 255));
+  const plain = encodePng({ width, height, data });
+  // The same picture, each row written with another filter: none, sub, up, average, Paeth, the first row included.
+  const stride = width * 3;
+  for (let first = 0; first < 5; first++) {
+    const raw = Buffer.alloc((stride + 1) * height);
+    for (let y = 0; y < height; y++) {
+      const filter = (first + y) % 5;
+      raw[y * (stride + 1)] = filter;
+      for (let x = 0; x < stride; x++) {
+        const at = (dx, dy) => (x - dx < 0 || y - dy < 0 ? 0 : data[(y - dy) * stride + x - dx]);
+        const [a, b, c] = [at(3, 0), at(0, 1), at(3, 1)];
+        const p = a + b - c;
+        const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+        raw[y * (stride + 1) + 1 + x] = data[y * stride + x] - [0, a, b, (a + b) >> 1, paeth][filter];
+      }
+    }
+    const body = zlib.deflateSync(raw);
+    const at = plain.indexOf('IDAT') - 4;
+    const chunk = Buffer.alloc(body.length + 12);
+    chunk.writeUInt32BE(body.length, 0);
+    chunk.write('IDAT', 4, 'latin1');
+    body.copy(chunk, 8);
+    assert.ok(decodePng(Buffer.concat([plain.subarray(0, at), chunk, plain.subarray(at + 12 + plain.readUInt32BE(at))])).data.equals(data), `first row with filter ${first}`);
+  }
 });
 
 test('capture: refuses input that would never reach the window', () => {

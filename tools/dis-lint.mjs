@@ -120,8 +120,8 @@ export function globalClasses(app, cfg) {
 }
 
 const texts = new Map();
-/** A file's text, read once: `--all` looks at the same files for their values and for what they import. */
-function textOf(file) {
+/** A file's text, read once: a command looks at the same files for their values, tokens, imports and tags. */
+export function textOf(file) {
   if (!texts.has(file)) texts.set(file, fs.readFileSync(file, 'utf8'));
   return texts.get(file);
 }

@@ -5,7 +5,7 @@
 // as not initialized until the user accepts a direction and it is saved as direction.md. Never overwrites a file.
 import fs from 'node:fs';
 import path from 'node:path';
-import { globalClasses, lintFile, loadConfig, walkOnce, wording } from './dis-lint.mjs';
+import { globalClasses, lintFile, loadConfig, textOf as read, walkOnce, wording } from './dis-lint.mjs';
 import { cssTokens, tokensByKind, tokensIn } from './dis-tokens.mjs';
 
 const USAGE = `Usage: node dis-init.mjs --app <folder> [--lang en|es] [--dry-run]
@@ -22,7 +22,6 @@ const GENERATED = /(^|\/)(dist|build|out|target|coverage|vendor|public|static)\/
 const TAILWIND = /(?<![\w-])(?:bg|text|border|ring|fill|stroke|from|via|to|outline|divide|shadow|accent)-(slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/g;
 const TAILWIND_SIZE = /(?<![\w-])text-(?:xs|sm|base|lg|[2-9]?xl|\[\d*\.?\d+(?:px|rem|em)\])(?![\w-])/g;
 const exists = (...p) => fs.existsSync(path.join(...p));
-const read = (f) => fs.readFileSync(f, 'utf8');
 
 /** Where the interface lives: what lint.json says, or else the usual folders. */
 function layout(app) {

@@ -3,14 +3,14 @@
 // share a value and mean different things, so every match is offered and the choice stays with whoever edits.
 import fs from 'node:fs';
 import path from 'node:path';
-import { plainCss, walkOnce } from './dis-lint.mjs';
+import { plainCss, textOf, walkOnce } from './dis-lint.mjs';
 
 const SCOPE = /(^|[\s,(])(:root|:host|html|body|@theme|\.dark|\.light|\[data-(?:theme|mode)[^\]]*\]|\[data-color-scheme[^\]]*\])/i;
 const DARK = /\.dark\b|\bdark\b(?=[^{]*\{)/i;
 
 /** The tokens one stylesheet defines for every screen: [{ name, value, dark }], one entry per theme. */
 export function tokensIn(file) {
-  const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const raw = fs.existsSync(file) ? textOf(file) : '';
   const out = [];
   if (!raw.includes('--')) return out;
   const css = plainCss(raw, !/\.css$/i.test(file));

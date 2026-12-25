@@ -698,6 +698,17 @@ test('dis-lint finds loose values inside Tailwind classes and corners in every t
   }
 });
 
+test('what a build writes is not read, and source in a folder called build is', async () => {
+  const { walk } = await import('../tools/dis-lint.mjs');
+  const app = tempDir('app');
+  for (const f of ['package.json', 'dist/a.css', 'target/b.html', 'src/build/Panel.svelte', 'src/app.css']) {
+    fs.mkdirSync(path.dirname(path.join(app, f)), { recursive: true });
+    fs.writeFileSync(path.join(app, f), '');
+  }
+  assert.deepEqual(walk(app).map((f) => path.relative(app, f).replace(/\\/g, '/')).sort(), ['src/app.css', 'src/build/Panel.svelte']);
+  assert.deepEqual(walk(path.join(app, 'none')), []);
+});
+
 test('dis-lint: a stylesheet with thousands of findings stays well inside the hook limit', async () => {
   const css = Array.from({ length: 8000 }, () => 'a {\n  color: #ff0000;\n}\n').join('');
   const start = performance.now();
@@ -843,6 +854,16 @@ test('dis-init drafts the design record, and only the user can make it count', a
   assert.equal(again.status, 2);
   assert.match(again.stderr, /direction\.draft\.md already exists and is never overwritten/);
   assert.equal(run('--lang', 'fr').status, 2);
+});
+
+test('dis-init takes the folder with most components as the shared one, never the tests', async () => {
+  const { survey } = await import('../tools/dis-init.mjs');
+  const app = tempDir('app');
+  for (const f of ['tests/components/a.tsx', 'web/auth/components/Login.tsx', 'web/modules/shared/components/Button.tsx', 'web/modules/shared/components/ui/Card.tsx']) {
+    fs.mkdirSync(path.dirname(path.join(app, f)), { recursive: true });
+    fs.writeFileSync(path.join(app, f), 'export default () => null;');
+  }
+  assert.equal(survey(app).cfg.componentsDir, 'web/modules/shared/components');
 });
 
 test('reply: valid reports are accepted however their list and headings are written', () => {

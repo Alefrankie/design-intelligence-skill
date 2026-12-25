@@ -5,7 +5,7 @@
 // as not initialized until the user accepts a direction and it is saved as direction.md. Never overwrites a file.
 import fs from 'node:fs';
 import path from 'node:path';
-import { globalClasses, lintFile, loadConfig, walk, wording } from './dis-lint.mjs';
+import { globalClasses, lintFile, loadConfig, walkOnce, wording } from './dis-lint.mjs';
 import { cssTokens, tokensByKind, tokensIn } from './dis-tokens.mjs';
 
 const USAGE = `Usage: node dis-init.mjs --app <folder> [--lang en|es] [--dry-run]
@@ -31,12 +31,13 @@ function layout(app) {
   const all = files(app, { ...cfg, src });
   const styles = all.filter((f) => /\.(css|scss|less)$/i.test(f)).map((f) => ({ f, tokens: tokensIn(f).length, named: /(^|[\\/])(app|globals?|index|main|styles?|theme|tokens)\.\w+$/i.test(f) }));
   const main = styles.sort((a, b) => b.tokens - a.tokens || b.named - a.named || a.f.length - b.f.length)[0];
-  const folders = [...new Set(all.map((f) => norm(path.relative(app, path.dirname(f)))))].map((d) => d.match(/^(?:.*?\/)?components(?=\/|$)/)?.[0]).filter(Boolean);
-  const componentsDir = folders.sort((a, b) => a.length - b.length)[0];
+  // The shared components are the folder that holds the most of them, not the one of a single feature or of the tests.
+  const folders = Map.groupBy(all.map((f) => norm(path.relative(app, path.dirname(f)))).map((d) => d.match(/^(?:.*?\/)?components(?=\/|$)/)?.[0]).filter((d) => d && !/(^|\/)(tests?|__tests__|e2e|stories)\//.test(d)), (d) => d);
+  const componentsDir = [...folders].sort(([a, x], [b, y]) => y.length - x.length || a.length - b.length)[0]?.[0];
   return { ...cfg, src, ...(main && { globalsCss: norm(path.relative(app, main.f)) }), ...(componentsDir && { componentsDir }) };
 }
 
-const files = (app, cfg) => walk(path.join(app, cfg.src)).filter((f) => !GENERATED.test(norm(path.relative(path.join(app, cfg.src), f))));
+const files = (app, cfg) => walkOnce(path.join(app, cfg.src)).filter((f) => !GENERATED.test(norm(path.relative(path.join(app, cfg.src), f))));
 
 /** Everything the drafts say, as data. */
 export function survey(app) {

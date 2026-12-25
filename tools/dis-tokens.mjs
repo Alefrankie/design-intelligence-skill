@@ -3,7 +3,7 @@
 // share a value and mean different things, so every match is offered and the choice stays with whoever edits.
 import fs from 'node:fs';
 import path from 'node:path';
-import { plainCss, walk } from './dis-lint.mjs';
+import { plainCss, walkOnce } from './dis-lint.mjs';
 
 const SCOPE = /(^|[\s,(])(:root|:host|html|body|@theme|\.dark|\.light|\[data-(?:theme|mode)[^\]]*\]|\[data-color-scheme[^\]]*\])/i;
 const DARK = /\.dark\b|\bdark\b(?=[^{]*\{)/i;
@@ -32,7 +32,7 @@ export function tokensIn(file) {
 
 /** Every token of an app: Map of name -> [{ value, dark }]. */
 export function cssTokens(app, cfg) {
-  const files = new Set([path.join(app, cfg.globalsCss), ...walk(path.join(app, cfg.src)).filter((f) => /\.(css|scss|less)$/i.test(f))]);
+  const files = new Set([path.join(app, cfg.globalsCss), ...walkOnce(path.join(app, cfg.src)).filter((f) => /\.(css|scss|less)$/i.test(f))]);
   const tokens = new Map();
   for (const { name, value, dark } of [...files].flatMap(tokensIn)) tokens.set(name, [...(tokens.get(name) ?? []), { value, dark }]);
   return tokens;

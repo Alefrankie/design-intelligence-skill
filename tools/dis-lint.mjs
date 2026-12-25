@@ -80,15 +80,33 @@ function readConfig(cfg) {
 /** Files that can hold interface code. */
 export const UI_FILE = /\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less|rs|swift|kt|dart)$/i;
 
+const MANIFEST = /^(?:package\.json|Cargo\.toml|pubspec\.yaml|build\.gradle(?:\.kts)?)$/;
+const OUTPUT = /^(?:dist|build|out|target|coverage)$/;
+
+/** Every UI file under a folder. A folder that does not exist has none. */
 export function walk(dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    if (e.code === 'ENOENT') return out;
+    throw e;
+  }
+  const project = entries.some((e) => MANIFEST.test(e.name)); // what a build writes sits next to its manifest; `src/build/` is source
+  for (const e of entries) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p, out); // installed packages and generated folders
+      if (e.name !== 'node_modules' && !e.name.startsWith('.') && !(project && OUTPUT.test(e.name))) walk(p, out); // installed packages and generated folders
     } else if (UI_FILE.test(e.name)) out.push(p);
   }
   return out;
+}
+
+const listed = new Map();
+/** `walk`, read once per folder: for what looks at a whole app several times. */
+export function walkOnce(dir) {
+  if (!listed.has(dir)) listed.set(dir, walk(dir));
+  return listed.get(dir);
 }
 
 /** Top-level class selectors the global stylesheet owns, e.g. card, chip, list. */

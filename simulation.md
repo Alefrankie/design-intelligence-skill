@@ -54,7 +54,7 @@ Fill in [`templates/simulation-report.html`](templates/simulation-report.html), 
 1. **One sentence** with the main finding, and how many would come back.
 2. **What is real and what is not:** the people and their quotes are invented; what happens to them was done and measured in the app, with the date.
 3. **The main reasons to leave**, at most five, ordered by how many people they push out, each with its number.
-4. **A table:** person, came for, left because, comes back (yes, maybe, no).
+4. **A table:** person, comes back (yes, maybe, no), came for, left because.
 5. **One block per person:** a quote, what happened in order, what they liked, and one screenshot.
 6. **What would make them stay:** a table of changes in order, how each would be noticed, and who it helps. Say which ones contradict a recorded decision.
 

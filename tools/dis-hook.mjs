@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkDirection, findApp, globalClasses, lintFile, loadConfig, walk } from './dis-lint.mjs';
+import { checkConfig, checkDirection, findApp, globalClasses, lintFile, loadConfig, walk } from './dis-lint.mjs';
 import { checkReply, findSiblings, identifiers } from './dis-reply.mjs';
 
 const WEB_UI = /\.(svelte|vue|tsx|jsx|html|astro|css|scss|sass|less)$/i;
@@ -62,7 +62,7 @@ const saveState = (s) => {
 /** Files a tool call writes: Claude's file_path/path, or the headers of a Codex apply_patch. */
 function editedFiles(toolInput = {}) {
   const files = [toolInput.file_path, toolInput.path].filter((f) => typeof f === 'string');
-  for (const s of strings(toolInput)) for (const m of s.matchAll(/^\*\*\* (?:Add|Update) File: (.+)$/gm)) files.push(m[1].trim());
+  for (const s of strings(toolInput)) for (const m of s.matchAll(/^\*\*\* (?:(?:Add|Update) File|Move to): (.+)$/gm)) files.push(m[1].trim());
   return [...new Set(files.map((f) => path.resolve(cwd, f)))];
 }
 function strings(v) {
@@ -161,7 +161,7 @@ if (event === 'PreToolUse' || event === 'PostToolUse') {
     const base = new Set(state.baseline[norm(f)] ?? []);
     for (const x of lint(f, ctx.app)) base.has(x.key) ? older++ : added.push(x);
   }
-  const direction = apps.filter(Boolean).flatMap(checkDirection);
+  const direction = apps.filter(Boolean).flatMap((app) => [...checkConfig(app), ...checkDirection(app)]);
   if (!added.length && !direction.length) {
     if (brief) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: PROCEDURE() } });
     process.exit(0);
@@ -198,7 +198,7 @@ if (event === 'Stop' || event === 'SubagentStop') {
   const files = state.files.filter((f) => fs.existsSync(f));
   const apps = [...new Set(files.map((f) => findApp(f)).filter(Boolean))];
 
-  // New findings still present, and the sibling files that share identifiers with the edit.
+  // New findings still present.
   const lintOpen = [];
   for (const f of files) {
     const base = new Set(state.baseline[f] ?? []);
@@ -209,14 +209,14 @@ if (event === 'Stop' || event === 'SubagentStop') {
   const bases = [...new Set([cwd, ...apps, ...files.map((f) => path.dirname(f))])];
   const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, visit: true, since: state.since });
   if (!problems.length) {
-    fs.rmSync(stateFile, { force: true });
+    saveState({ briefed: state.briefed }); // the procedure stays loaded: later turns are not briefed again
     process.exit(0);
   }
 
   // Siblings are advice for the next attempt, never a reason to block: they are searched only when there is one.
   const list = problems.map((p) => `- ${p}`).join('\n');
   if (state.blocks >= MAX_BLOCKS || state.total >= MAX_TOTAL) {
-    saveState({ files: [], baseline: {}, ids: [], blocks: 0, total: state.total }); // keep the session count
+    saveState({ files: [], baseline: {}, ids: [], blocks: 0, total: state.total, briefed: state.briefed }); // keep the session count
     out({ systemMessage: `DIS: the reply still fails its checklist after ${MAX_BLOCKS} attempts. Treat its claims as unverified:\n${list}` });
   }
   const siblings = apps.flatMap((app) => findSiblings(walk(path.join(app, loadConfig(app).src)), files, state.ids));

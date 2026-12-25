@@ -29,9 +29,11 @@ const RULES = {
   spacing: 'Literal spacing: use a spacing token or layout primitive (rules: Tokens, not values).',
   confirmInMenu: 'askConfirm right after a menu action: use the item’s in-sheet `confirm` (rules: Confirm in the same sheet).',
   direction: 'Direction record: ',
+  config: 'Linter configuration: ',
 };
 
 const norm = (p) => p.replace(/\\/g, '/');
+const configFile = (app) => path.join(app, '.design-intelligence', 'lint.json');
 const glob = (pattern) => new RegExp('^' + pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
 
 export function findApp(file) {
@@ -43,9 +45,22 @@ export function findApp(file) {
   return null;
 }
 
+/** The app's lint.json over the defaults. A broken file never stops DIS: the defaults apply and `problem` says why. */
 export function loadConfig(app) {
-  const file = path.join(app, '.design-intelligence', 'lint.json');
-  const cfg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const file = configFile(app);
+  if (!fs.existsSync(file)) return readConfig({});
+  try {
+    return readConfig(JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+  } catch (e) {
+    return { ...readConfig({}), problem: e.message };
+  }
+}
+
+function readConfig(cfg) {
+  for (const key of ['src', 'globalsCss', 'componentsDir']) if (cfg[key] != null && typeof cfg[key] !== 'string') throw new Error(`"${key}" must be text`);
+  for (const [key, list] of [['ignore', cfg.ignore], ...Object.entries(cfg.allow ?? {}).map(([k, v]) => [`allow.${k}`, v]), ['rust.motionCalls', cfg.rust?.motionCalls], ['rust.textCalls', cfg.rust?.textCalls]]) {
+    if (list != null && !(Array.isArray(list) && list.every((x) => typeof x === 'string'))) throw new Error(`"${key}" must be a list of text`);
+  }
   return {
     src: cfg.src ?? 'src',
     globalsCss: cfg.globalsCss ?? 'src/app.css',
@@ -235,6 +250,12 @@ function unusedComponents(app, cfg) {
   return out;
 }
 
+/** A lint.json that cannot be read is a finding, so its settings are never dropped in silence. */
+export function checkConfig(app) {
+  const { problem } = loadConfig(app);
+  return problem ? [{ file: configFile(app), line: 1, rule: 'config', msg: `${RULES.config}lint.json is not valid (${problem}), so the default settings apply until it is fixed.` }] : [];
+}
+
 /** The direction record must name its accepted decision and date, and that decision must still stand. */
 export function checkDirection(app) {
   const file = path.join(app, '.design-intelligence', 'direction.md');
@@ -282,7 +303,7 @@ async function main() {
   const globals = globalClasses(app, cfg);
   const targets = files.length ? files.map((f) => path.resolve(f)) : walk(path.join(app, cfg.src));
   const linted = targets.filter((f) => !cfg.ignore.some((r) => r.test(norm(path.relative(path.join(app, cfg.src), f)))));
-  const findings = linted.flatMap((f) => lintFile(f, app, cfg, globals)).concat(checkDirection(app));
+  const findings = linted.flatMap((f) => lintFile(f, app, cfg, globals)).concat(checkConfig(app), checkDirection(app));
   if (args.includes('--all')) findings.push(...unusedComponents(app, cfg));
   const kinds = [
     ['Svelte/Vue/CSS', /\.(svelte|vue|s?css)$/i],

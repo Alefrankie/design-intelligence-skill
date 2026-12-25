@@ -3,7 +3,8 @@
 // Usage:
 //   node dis-lint.mjs --app <appDir> [files...]   check the given files (default: every .svelte/.css/.scss/.rs under src)
 //   node dis-lint.mjs --app <appDir> --all        also report shared components nothing imports
-//   --verbose                                     list every checked file in the coverage report
+//   --verbose                                     list every checked file
+//   --help                                        show the options
 // Config: <appDir>/.design-intelligence/lint.json (all keys optional):
 //   { "src": "src", "globalsCss": "src/app.css", "componentsDir": "src/lib/components",
 //     "ignore": ["routes/voice-*"], "allow": { "hex": [], "radius": [], "dialog": [], "select": [], "fixedBottom": [], "globals": [], "motion": [], "copy": [] },
@@ -288,34 +289,54 @@ export function checkDirection(app) {
   return [];
 }
 
-function report(findings) {
-  for (const f of findings) console.log(`${norm(f.file)}:${f.line}  ${f.rule}  ${f.msg}`);
-  if (findings.length) console.log(`\ndis-lint: ${findings.length} finding(s).`);
+const USAGE = `Usage: node dis-lint.mjs --app <folder> [files...] [--all] [--verbose]
+
+  --app <folder>  the app to check (default: the current folder)
+  files           check only these files (default: every UI file under the app's src)
+  --all           also list shared components nothing imports
+  --verbose       also list every checked file
+
+Exit code: 0 clean, 1 findings, 2 the command could not run.`;
+
+/** Findings grouped by rule, the most frequent first, so each explanation is read once. */
+function report(findings, color) {
+  const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
+  const near = (file) => {
+    const rel = norm(path.relative(process.cwd(), file));
+    return rel.startsWith('../') || path.isAbsolute(rel) ? norm(file) : rel;
+  };
+  const byRule = Map.groupBy(findings, (f) => f.rule);
+  for (const [rule, list] of [...byRule].sort((a, b) => b[1].length - a[1].length)) {
+    const fixed = RULES[rule].trim();
+    const own = list.map((f) => f.msg.slice(RULES[rule].length).trim());
+    console.log(`\n${paint(1, `${rule} (${list.length})`)}  ${fixed}`);
+    list.forEach((f, i) => console.log(`  ${near(f.file)}:${f.line}${own[i] ? `  ${paint(2, own[i].replace(/^\((.*)\)$/s, '$1'))}` : ''}`));
+  }
 }
 
-async function main() {
+function main() {
   const args = process.argv.slice(2);
   const ai = args.indexOf('--app');
   const app = path.resolve(ai >= 0 ? args[ai + 1] : '.');
-  const files = args.filter((a, i) => !a.startsWith('--') && (ai < 0 || i !== ai + 1));
-  const verbose = args.includes('--verbose');
+  if (!fs.statSync(app, { throwIfNoEntry: false })?.isDirectory()) stop(`there is no folder at ${norm(app)}`);
   const cfg = loadConfig(app);
   const globals = globalClasses(app, cfg);
   const targets = files.length ? files.map((f) => path.resolve(f)) : walk(path.join(app, cfg.src));
   const linted = targets.filter((f) => !cfg.ignore.some((r) => r.test(norm(path.relative(path.join(app, cfg.src), f)))));
   const findings = linted.flatMap((f) => lintFile(f, app, cfg, globals)).concat(checkConfig(app), checkDirection(app));
   if (args.includes('--all')) findings.push(...unusedComponents(app, cfg));
-  const kinds = [
-    ['Svelte/Vue/CSS', /\.(svelte|vue|s?css)$/i],
-    ['Rust/GPUI', /\.rs$/i],
-    ['React/SwiftUI/Compose/Flutter', /\.(tsx|jsx|swift|kt|dart)$/i],
-  ];
-  const counts = kinds.map(([label, re]) => `${linted.filter((f) => re.test(f)).length} ${label}`).join(', ');
-  console.log(`dis-lint coverage: ${counts} file(s). Every kind gets the colour, motion, spacing, copy and hand-made overlay checks; layout, focus and motion on screen need tools/dis-capture.mjs.`);
-  if (verbose) for (const f of linted) console.log(`  checked: ${norm(path.relative(app, f))}`);
-  if (!linted.length) console.log('  No UI files checked. Direction record is checked separately.');
-  report(findings);
-  process.exit(findings.length ? 1 : 0);
+  if (args.includes('--verbose')) for (const f of linted) console.log(`checked  ${norm(path.relative(app, f))}`);
+  if (!linted.length) console.log(`No UI files in ${norm(src)}. If the interface lives elsewhere, set "src" in .design-intelligence/lint.json.`);
+  report(findings, process.stdout.isTTY && !process.env.NO_COLOR);
+  const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const where = new Set(findings.map((f) => f.file)).size;
+  console.log(`${findings.length ? '\n' : ''}dis-lint: ${findings.length ? `${count(findings.length, 'finding')} in ${count(where, 'file')}` : 'no findings'}, ${count(linted.length, 'file')} checked. Layout, focus and motion need tools/dis-capture.mjs.`);
+  process.exitCode = findings.length ? 1 : 0;
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]).toLowerCase() === fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase()) main();
+  const stop = (why) => {
+    console.error(`dis-lint: ${why}\n\n${USAGE}`);
+    process.exit(2);
+  };
+  if (args.includes('--help') || args.includes('-h')) return console.log(USAGE);

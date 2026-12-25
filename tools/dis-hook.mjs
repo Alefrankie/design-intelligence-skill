@@ -230,9 +230,14 @@ if (event === 'Stop' || event === 'SubagentStop') {
   }[process.platform] ?? 'Runtime capture is not available on this platform: report rules tagged (runtime) or (motion) as unverified. ';
   const lintCmd = apps.length ? `Run \`node "${norm(SKILL)}/tools/dis-lint.mjs" --app <app> --all\` for ${apps.map(norm).join(', ')}. ` : '';
   const sib = siblings.length ? `\nSiblings that share components or helpers with this edit (check each; report one only if it now fails a rule, under Needs attention): ${siblings.map((s) => norm(path.relative(apps[0] ?? cwd, s))).join(', ')}.` : '';
+  // The commands and the format are told once: the next attempts already have them in the conversation.
+  const how =
+    state.blocks > 1
+      ? 'Fix these points and end the reply with the whole DIS report again, in the format given at attempt 1.'
+      : `${lintCmd}${captureCmd}Before replying, fix every violation you can and run the checks you can run yourself (dis-lint, a test instance with dis-capture); do not leave the user a step you could take. Then end the reply with a short DIS report: "### DIS — <N fixed · M open | All good> · <Action required | No action needed>", then under "**Fixed**" each rule from ${RULES} you corrected as "- **<rule name> (fixed):** <what was wrong and what changed> (<file:line or capture>)", then under "**Needs attention**" only what you could not close as "- **<rule name> (<violated|unverified>):** <finding and why you could not fix or verify it> → <next step> (<file:line or capture>)". Do not list satisfied or not-applicable rules, nor siblings that passed. Finish with "**User visit:** <who, what they wanted, what happened in the running app>", or why it could not be run.`;
   out({
     decision: 'block',
-    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${lintCmd}${captureCmd}Before replying, fix every violation you can and run the checks you can run yourself (dis-lint, a test instance with dis-capture); do not leave the user a step you could take. Then end the reply with a short DIS report: "### DIS — <N fixed · M open | All good> · <Action required | No action needed>", then under "**Fixed**" each rule from ${RULES} you corrected as "- **<rule name> (fixed):** <what was wrong and what changed> (<file:line or capture>)", then under "**Needs attention**" only what you could not close as "- **<rule name> (<violated|unverified>):** <finding and why you could not fix or verify it> → <next step> (<file:line or capture>)". Do not list satisfied or not-applicable rules, nor siblings that passed. Finish with "**User visit:** <who, what they wanted, what happened in the running app>", or why it could not be run.${sib}`,
+    reason: `DIS reply check failed (attempt ${state.blocks}/${MAX_BLOCKS}) for UI changes in ${files.map((f) => path.basename(f)).join(', ')}:\n${list}\n${how}${sib}`,
   });
 }
 

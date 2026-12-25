@@ -1,6 +1,7 @@
 // Checks that a final reply's DIS checklist is complete and backed by evidence that can be verified,
 // and finds the sibling files an edit should have been checked against.
 // Used by dis-hook.mjs at the end of a turn; importable for tests.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,15 +64,17 @@ const GROUP_STATUS = [
   [null, /^(?:needs attention|action required|requires attention|qu[eé] requiere tu atenci[oó]n|requiere atenci[oó]n|atenci[oó]n)$/i],
 ];
 const CHECKLIST_START = /(?:^|\n)(?:(?:#{1,6}\s+)?(?:\*\*)?DIS\s+checklist(?:\*\*)?\s*:?|#{1,6}\s+DIS(?:\s*[—–:-][^\n]*)?|\*\*DIS\s*[—–-][^\n]*|DIS\s*[—–-][^\n]*)/i;
-const SIBLINGS_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:Siblings(?:\s+checked)?|Hermanos(?:\s+revisados)?)(?:\s*\(\d+\))?(?:\*\*)?\s*:\s*(?:\*\*)?/i;
-const RUNTIME_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:Runtime\s+evidence|Evidencia(?:\s+en\s+ejecuci[oó]n)?)(?:\*\*)?\s*:\s*(?:\*\*)?/i;
-const VISIT_START = /(?:^|\n)(?:#{1,6}\s+)?(?:\*\*)?(?:User\s+visit|Visita(?:\s+de\s+usuario)?|Usuario\s+simulado)(?:\*\*)?\s*:\s*(?:\*\*)?/i;
+/** The start of a closing part: "**Name:** …", "Name: …" or a heading with the name alone. */
+const part = (names) => new RegExp(`(?:^|\\n)(?:(?:#{1,6}\\s+)?(?:\\*\\*)?(?:${names})(?:\\s*\\(\\d+\\))?(?:\\*\\*)?\\s*:[^\\S\\n]*(?:\\*\\*)?|#{1,6}\\s+(?:\\*\\*)?(?:${names})(?:\\s*\\(\\d+\\))?(?:\\*\\*)?[^\\S\\n]*(?=\\n))`, 'i');
+const SIBLINGS_START = part('Siblings(?:\\s+checked)?|Hermanos(?:\\s+revisados)?');
+const RUNTIME_START = part('Runtime\\s+evidence|Evidencia(?:\\s+en\\s+ejecuci[oó]n)?');
+const VISIT_START = part('User\\s+visit|Visita(?:\\s+de\\s+usuario)?|Usuario\\s+simulado');
 const CHECKLIST_STOP = new RegExp(`${SIBLINGS_START.source}|${RUNTIME_START.source}|${VISIT_START.source}`, 'i');
-const TRAILER_STOP = new RegExp(`\\n\\s*\\n|\\n(?:#{1,6}\\s+)|${CHECKLIST_START.source}|${SIBLINGS_START.source}|${RUNTIME_START.source}|${VISIT_START.source}`, 'i');
+const TRAILER_STOP = new RegExp(`\\n\\s*\\n|(?:^|\\n)(?:#{1,6}\\s+)|${CHECKLIST_START.source}|${SIBLINGS_START.source}|${RUNTIME_START.source}|${VISIT_START.source}`, 'i');
 const NONE = /^\s*(none|nothing|no runtime|not gathered|ninguna|ninguno|nada|no se (?:pudo|recogi|ejecut)|sin evidencia)/i;
 const RUNTIME_WORDS = /\b(screenshot|capture|captura|runtime|ran the app|en la app|ventana|window|measured|medid[ao]|reproduc|dis-overlay-check|recorded|grabad|playwright)/i;
 // How a cited path ends; citedPaths finds where it starts.
-const FILE_REF = /\.[a-z][a-z0-9]{0,5}(?=:(\d+))/gi;
+const FILE_REF = /\.[a-z][a-z0-9]{0,5}(?=(?::|#L)(\d+))/gi;
 const IMAGE_REF = /\.(?:png|jpe?g|webp|gif|mp4|webm)\b/gi;
 
 const expandHome = (ref) => ref.replace(/^~(?=[\\/])/, process.env.USERPROFILE ?? process.env.HOME ?? '~');
@@ -116,10 +119,14 @@ function resolveCited(ref, bases) {
   return null;
 }
 
+const REMOVED = /\b(delet|remov|elimin|borr|quit)/i;
+/** Whether git knew the file: a fix may be to delete it, and then the line it cites is gone. */
+const wasTracked = (file, bases) => !path.isAbsolute(file) && bases.some((b) => fs.existsSync(b) && spawnSync('git', ['log', '-1', '--format=%h', '--', file], { cwd: b, encoding: 'utf8', timeout: 2000 }).stdout?.trim());
+
 function section(reply, start, stop) {
   const i = reply.search(start);
   if (i < 0) return null;
-  const rest = reply.slice(i).replace(start, '');
+  const rest = reply.slice(i).replace(start, '').trimStart();
   const j = stop ? rest.search(stop) : -1;
   return j < 0 ? rest : rest.slice(0, j);
 }
@@ -156,13 +163,18 @@ export function checkReply(reply, ctx) {
   for (const c of cited) if (c.problem) problems.push(c.problem);
   const validAll = cited.filter((c) => !c.problem);
 
+  const bare = (text) => text.replace(/\*\*/g, '').replace(/^[✓✗?!—–-]\s+/, '');
+  const startsWithRule = (text) => names.filter((n) => bare(text).toLowerCase().startsWith(n.toLowerCase())).sort((a, b) => b.length - a.length)[0];
   const entries = [];
   let groupStatus = null;
   for (const rawLine of checklist.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (/^[-*•]\s+/.test(line)) {
-      entries.push({ text: line.replace(/^[-*•]\s+/, ''), groupStatus });
+    if (/^(?:[-*•]|\d+[.)])\s+/.test(line)) {
+      const text = line.replace(/^(?:[-*•]|\d+[.)])\s+/, '');
+      // An indented point that names no rule goes on with the entry above it.
+      if (/^\s{2,}/.test(rawLine) && entries.length && !startsWithRule(text)) entries.at(-1).text += ` ${text}`;
+      else entries.push({ text, groupStatus });
       continue;
     }
     const heading = line.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, '').replace(/\(\d+\)/g, '').replace(/:$/, '').trim();
@@ -171,8 +183,8 @@ export function checkReply(reply, ctx) {
   }
   const listed = new Map();
   for (const { text: e, groupStatus: inherited } of entries) {
-    const plain = e.replace(/\*\*/g, '').replace(/^[✓✗?!—–-]\s+/, '');
-    const rule = names.filter((n) => plain.toLowerCase().startsWith(n.toLowerCase())).sort((a, b) => b.length - a.length)[0];
+    const plain = bare(e);
+    const rule = startsWithRule(e);
     if (!rule) {
       problems.push(`"${plain.slice(0, 50)}" does not start with a rule name from rules.md`);
       continue;
@@ -201,8 +213,9 @@ export function checkReply(reply, ctx) {
     }
     const refs = citedPaths(detail, FILE_REF, ctx.bases);
     for (const { ref: file, hit, line } of refs) {
-      if (!hit) problems.push(`${rule}: cites ${file}:${line}, which does not exist`);
-      else if (fs.statSync(hit).isFile() && Number(line) > fs.readFileSync(hit, 'utf8').split('\n').length) problems.push(`${rule}: cites ${file}:${line}, past the end of the file`);
+      if (!hit) {
+        if (!(REMOVED.test(detail) && wasTracked(file, ctx.bases))) problems.push(`${rule}: cites ${file}:${line}, which does not exist`);
+      } else if (fs.statSync(hit).isFile() && Number(line) > fs.readFileSync(hit, 'utf8').split('\n').length) problems.push(`${rule}: cites ${file}:${line}, past the end of the file`);
     }
     if (status === 'fixed') {
       // A fix is a claim about the code or the screen: it must point at where it happened.

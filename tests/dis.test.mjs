@@ -715,3 +715,39 @@ test('installer: --check ends by saying where things stand', () => {
   installer(home);
   assert.match(installer(home, '--check').stdout, /Everything is installed and up to date\./);
 });
+
+test('reply: valid reports are accepted however their list and headings are written', () => {
+  const app = makeApp();
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.com', ...a], { cwd: app });
+  fs.writeFileSync(path.join(app, 'src/Old.svelte'), '<p>{x}</p>\n');
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'x');
+  fs.rmSync(path.join(app, 'src/Old.svelte'));
+  const visit = 'Rosa, 61, wanted to pay from her phone and she paid at the first try.';
+  const check = (entry, end = `**User visit:** ${visit}`) => checkReply(`### DIS — 1 fixed · No action needed\n\n**Fixed**\n${entry}\n\n${end}`, { bases: [app], visit: true });
+  const entry = (detail) => `- **Tokens, not values (fixed):** ${detail}`;
+  const good = entry('the colour is now a token (src/About.svelte:1).');
+  assert.deepEqual(check(`${good}\n  - It follows the dark theme too.`), []);
+  assert.deepEqual(check(good.replace('- ', '1. ')), []);
+  assert.deepEqual(check(good, `**User visit:**\n\n${visit}`), []);
+  assert.deepEqual(check(good, `#### User visit\n${visit}`), []);
+  assert.deepEqual(check(entry('the colour is now a token ([About](src/About.svelte#L1)).')), []);
+  assert.deepEqual(check(entry('the unused copy was deleted (src/Old.svelte:1).')), []);
+
+  assert.match(check(entry('colours now use tokens.').replace('- ', '1. '))[0], /needs the file:line/, 'numbered entries are checked too');
+  assert.match(check(entry('the unused copy was deleted (src/Never.svelte:1).'))[0], /does not exist/);
+  assert.match(check(entry('the colour is now a token (src/Old.svelte:1).'))[0], /does not exist/);
+  assert.match(check(good, '**User visit:**\n\n').join(), /visit/i);
+});
+
+test('hook: a repeated block does not repeat the instructions', () => {
+  const app = makeApp();
+  const session = newSession();
+  hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, tool_input: { file_path: path.join(app, 'src/Checkout.svelte'), new_string: 'x' } });
+  const stop = () => hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' }).reason;
+  const [first, second] = [stop(), stop()];
+  assert.match(first, /<rule name> \(fixed\)/);
+  assert.match(second, /attempt 2\/3/);
+  assert.ok(second.length < first.length / 2, `${second.length} of ${first.length}`);
+});

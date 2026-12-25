@@ -258,6 +258,22 @@ function manifest(dir, name, verdicts, capturedAt = new Date().toISOString()) {
 
 const reply = (entries, evidence) => `DIS checklist:\n${entries.map((e) => `- ${e}`).join('\n')}\nRuntime evidence: ${evidence}`;
 
+test('the line about the panel of judges is not read as a finding', () => {
+  const app = makeApp();
+  const judges = fs.readFileSync(path.join(ROOT, 'judges.md'), 'utf8').match(/^\*\*Judges:\*\*.*$/m)[0];
+  const text = (panel) => `### DIS — 1 fixed · No action needed
+
+**Fixed**
+- **Tokens, not values (fixed):** the colour was a literal; it now comes from the token (src/PrimaryButton.svelte:3).
+
+${panel}
+**User visit:** Rosa, 61, large text, wanted to pay; she found the button at the first look and it worked.`;
+  assert.deepEqual(checkReply(text(judges), { bases: [app], visit: true }), []);
+  // The panel does not hide a finding that lacks its evidence.
+  const p = checkReply(text(judges).replace(' (src/PrimaryButton.svelte:3)', ''), { bases: [app], visit: true });
+  assert.ok(p.some((x) => /fixed needs the file:line/.test(x)));
+});
+
 test('runtime and motion rules are tagged in rules.md', async () => {
   const { ruleTags } = await import('../tools/dis-reply.mjs');
   const tags = ruleTags();

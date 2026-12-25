@@ -9,7 +9,8 @@ DIS keeps every UI change an agent makes consistent with two things at once: the
 - **A tiny always-loaded trigger.** Only [`global.md`](global.md) (about 90 words) is added to each agent's user-level instructions. It tells the agent to apply DIS to UI work and to ignore it otherwise.
 - **The full procedure loads on demand.** [`SKILL.md`](SKILL.md) (workflow), [`rules.md`](rules.md) (the checklist) and [`procedure.md`](procedure.md) are read only when a task touches the UI. The hook injects the procedure at the first UI edit of a session.
 - **Per-app direction.** Each app keeps a `.design-intelligence/` folder with `direction.md` (the accepted art direction and the preferences you confirmed in conversation) and `components.md` (the shared components to reuse). Agents follow it instead of asking again.
-- **Mechanical enforcement.** A Claude Code / Codex hook lints every UI edit against a baseline, reports only the findings the edit introduced, and, at the end of the turn, validates that the reply ends with a complete `DIS checklist` backed by real evidence (`file:line` references that exist, runtime captures from this session, sibling files accounted for).
+- **DIS judges, others support.** When Impeccable or another design skill makes a screen, DIS reviews it first and then consults `unslop-anything`, [`unslop`](https://github.com/heydamir/unslop) by Damir Sokolovsky and the Impeccable detector, if installed. DIS decides which findings count ([`judges.md`](judges.md)).
+- **Mechanical enforcement.** A Claude Code / Codex hook lints every UI edit against a baseline, reports only the findings the edit introduced, and, at the end of the turn, validates that the reply ends with a DIS report of what was fixed and what is still open, backed by real evidence (`file:line` references that exist, runtime captures from this session, sibling files accounted for).
 
 The [rules](rules.md) cover design judgment, process, system consistency and tokens, copy, accessibility (contrast, keyboard, names, target size, text scaling), platform conventions and locale formats, layout, navigation, loading, empty and error states, motion, overlays and menus, lists and trees, forms, and how to verify each of them in the running app.
 
@@ -133,7 +134,7 @@ From then on, the agent fixes what DIS finds before it replies, and every reply 
 | [`tools/dis-init.mjs`](tools/dis-init.mjs) | Reads an app that DIS does not know yet and drafts its design record: colours, type, themes, patterns and most used components, with the questions left to decide. Nothing counts until you accept it. |
 | [`tools/dis-lint.mjs`](tools/dis-lint.mjs) | Static checks that source code can prove: literal colours, durations, spacing and visible text, oversized radii, hand-made menus, dialogs and selects, unused shared components. Covers Svelte, Vue, Astro, HTML, CSS (Sass and Less too), React, Rust/GPUI, SwiftUI, Compose and Flutter. Says which of the app's tokens to use instead of a loose value. |
 | [`tools/dis-capture.mjs`](tools/dis-capture.mjs) | Runtime evidence for any UI technology: captures the real window, triggers a key or click, and reports motion (animated, cut or none), overlays touching window edges, visible focus and on-screen stability. `compare` turns two captures into a page that frames what changed and warns about changes outside the intended area. See [Platform support](#platform-support). |
-| [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final `DIS checklist` is complete and that its evidence exists. Used by the hook. |
+| [`tools/dis-reply.mjs`](tools/dis-reply.mjs) | Checks that the final DIS report lists what is still open and that its evidence exists. Used by the hook. |
 | [`tools/dis-overlay-check.js`](tools/dis-overlay-check.js) | Run in a live web page: opens every popup and checks it is inside the viewport and on top. |
 
 Agents run these tools themselves when DIS applies. To lint an app by hand:
@@ -183,6 +184,7 @@ node tests/overlay-scenarios.mjs --app <dir>  # popup check in a browser (an app
 ```text
 SKILL.md        workflow: when DIS applies, initialization, report format, tools
 rules.md        the design rules checklist
+judges.md       how DIS leads a design review and consults the other design skills
 simulation.md   how to simulate users of an app and report why they would leave
 procedure.md    injected by the hook at the first UI edit of a session
 global.md       the always-loaded trigger written into agent instructions

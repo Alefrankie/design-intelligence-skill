@@ -119,6 +119,13 @@ export function globalClasses(app, cfg) {
   return set;
 }
 
+const texts = new Map();
+/** A file's text, read once: `--all` looks at the same files for their values and for what they import. */
+function textOf(file) {
+  if (!texts.has(file)) texts.set(file, fs.readFileSync(file, 'utf8'));
+  return texts.get(file);
+}
+
 const blank = (s) => s.replace(/[^\n]/g, ' ');
 const STYLE = /<style[^>]*>([\s\S]*?)<\/style>/gi;
 
@@ -246,7 +253,7 @@ export function lintFile(file, app, cfg, globals, source) {
   const rel = norm(path.relative(path.join(app, cfg.src), file));
   if (cfg.ignore.some((r) => r.test(rel))) return [];
   const allowed = (rule) => cfg.allow[rule].some((r) => r.test(rel));
-  const text = source ?? fs.readFileSync(file, 'utf8');
+  const text = source ?? textOf(file);
   if (file.endsWith('.rs')) return lintRust(text, file, cfg, allowed);
   if (/\.(swift|kt|dart)$/i.test(file)) return lintCode(text, file, cfg, allowed);
   if (/\.(tsx|jsx)$/i.test(file)) return lintCode(text, file, cfg, allowed, { token: (kind, value) => suggestions(app, cfg)(kind, value), spacing: hasSpacingTokens(app, cfg), ...wording(app, cfg) });
@@ -424,7 +431,7 @@ function unusedComponents(app, cfg) {
   if (!fs.existsSync(dir)) return [];
   const ts = [];
   (function w(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) w(p); else if (/\.(svelte|ts|js)$/.test(e.name)) ts.push(p); } })(path.join(app, cfg.src));
-  const bodies = ts.map((f) => [f, fs.readFileSync(f, 'utf8')]);
+  const bodies = ts.map((f) => [f, textOf(f)]);
   const importedBy = new Map(); // component file name -> the files that import it
   for (const [p, body] of bodies) for (const [, name] of body.matchAll(/[/'"]([^/'"\n]+\.svelte)['"]/g)) importedBy.set(name, [...(importedBy.get(name) ?? []), p]);
   const out = [];

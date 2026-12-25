@@ -32,9 +32,10 @@ function git(cwd, args, input) {
 function contents(repo, names) {
   const out = new Map();
   if (!names.length) return out;
-  const data = git(repo, ['cat-file', '--batch'], names.join('\n') + '\n');
+  const each = [...new Set(names)].filter((n) => !/^0+$/.test(n)); // a new file has no content before
+  const data = git(repo, ['cat-file', '--batch'], each.join('\n') + '\n');
   let at = 0;
-  for (const name of names) {
+  for (const name of each) {
     const end = data.indexOf(10, at);
     const size = data.subarray(at, end).toString().match(/ blob (\d+)$/)?.[1];
     at = end + 1;
@@ -45,22 +46,29 @@ function contents(repo, names) {
   return out;
 }
 
+/** The folder of the repository, found without starting git when its .git is in sight. */
+function topFolder(from) {
+  if (!process.env.GIT_DIR) for (let d = from; d !== path.dirname(d); d = path.dirname(d)) if (fs.existsSync(path.join(d, '.git'))) return d;
+  return path.resolve(git(from, ['rev-parse', '--show-toplevel']).toString().trim());
+}
+
 /** What a change adds: { findings, older, files }. Without `base`, the change is what is staged. */
 export function check(repo, base) {
-  const from = base ? git(repo, ['merge-base', base, 'HEAD']).toString().trim() : 'HEAD';
-  const list = git(repo, ['diff', '--name-status', '-z', '-M', '--diff-filter=ACMR', ...(base ? [from, 'HEAD'] : ['--cached'])]).toString().split('\0');
+  // Each entry is `:<modes> <old content> <new content> <status>`, then its path or paths. One process says it all.
+  const what = base ? [`${base}...HEAD`] : ['--cached'];
+  const list = git(repo, ['diff', '--raw', '--no-abbrev', '-z', '-M', '--diff-filter=ACMR', ...what]).toString().split('\0');
   const changes = [];
   for (let i = 0; i < list.length - 1; ) {
-    const moved = /^[RC]/.test(list[i++]);
-    const before = list[i++];
-    changes.push({ before, now: moved ? list[i++] : before });
+    const [, , before, now, status] = list[i++].split(' ');
+    const name = list[i++];
+    changes.push({ before, now, name: /^[RC]/.test(status) ? list[i++] : name });
   }
 
   const apps = new Map();
   const ui = [];
   for (const c of changes) {
-    if (!UI_FILE.test(c.now) || c.now.includes('\n')) continue;
-    const file = path.join(repo, c.now);
+    if (!UI_FILE.test(c.name)) continue;
+    const file = path.join(repo, c.name);
     const app = findApp(file);
     if (!app) continue;
     if (!apps.has(app)) {
@@ -68,7 +76,7 @@ export function check(repo, base) {
       if (cfg.problem) console.error(`dis-check: ${norm(app)}/.design-intelligence/lint.json is not valid (${cfg.problem}); the default settings apply.`);
       apps.set(app, { cfg, globals: globalClasses(app, cfg) });
     }
-    if (!norm(path.relative(path.join(app, apps.get(app).cfg.src), file)).startsWith('../')) ui.push({ file, app, now: `${base ? 'HEAD' : ''}:${c.now}`, before: `${from}:${c.before}` });
+    if (!norm(path.relative(path.join(app, apps.get(app).cfg.src), file)).startsWith('../')) ui.push({ file, app, now: c.now, before: c.before });
   }
 
   const text = contents(repo, ui.flatMap((c) => [c.now, c.before]));
@@ -139,7 +147,7 @@ function main() {
   const action = args.length === 1 && { '--install': install, '--uninstall': uninstall }[args[0]];
   if (args.length && (!action || base)) throw new Stop(`cannot use ${args.join(' ')}${base ? ' with --base' : ''}\n\n${USAGE}`);
   if (!fs.statSync(from, { throwIfNoEntry: false })?.isDirectory()) throw new Stop(`there is no folder at ${norm(from)}`);
-  const repo = path.resolve(git(from, ['rev-parse', '--show-toplevel']).toString().trim());
+  const repo = topFolder(from);
   if (action) return action(repo);
 
   const { findings, older, files } = check(repo, base);

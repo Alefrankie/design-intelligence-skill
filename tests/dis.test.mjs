@@ -1194,6 +1194,13 @@ test('dis-check: moved code and the other side of a merge are not new findings',
   assert.match(check('--base', 'nowhere').stderr, /nowhere and this branch cannot be compared.*fetch-depth: 0/);
 });
 
+test('dis-lint: in component code, a link or a selector is not a colour', async () => {
+  const { lintCode, loadConfig } = await import('../tools/dis-lint.mjs');
+  const found = (line) => lintCode(line, 'src/Nav.tsx', loadConfig(tempDir('none')), () => false, { catalog: false }).filter((f) => f.rule === 'hex').length;
+  for (const line of ['<a href="#add">x</a>', "<Link to={'#fade'}>x</Link>", 'document.querySelector("#feed")', "el.closest('#cafe')", '<b title="#faded">x</b>']) assert.equal(found(line), 0, line);
+  for (const line of ['<i style={{ color: "#add" }} />', "colours.push('#fade12')", "animate({ to: '#feedaa' })", "fill('#12345678')"]) assert.equal(found(line), 1, line);
+});
+
 test('dis-people: someone leaves only after repeating their visit with success, and leaves nothing behind', () => {
   const app = makeApp();
   const people = path.join(app, '.design-intelligence/people');

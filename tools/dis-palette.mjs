@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './dis-init.mjs';
-import { classValues, declarations, plainCss, styleRanges, textOf, walkOnce } from './dis-lint.mjs';
+import { NOT_COLOUR, classValues, declarations, plainCss, styleRanges, textOf, walkOnce } from './dis-lint.mjs';
 import { Stop, command, count, escapeHtml, evidence, norm, options, shell, stamp } from './dis-page.mjs';
 import { cssTokens, parseColour, tokensByKind } from './dis-tokens.mjs';
 
@@ -24,6 +24,7 @@ In the plan, move a colour to another group, or out of its group, when it means 
 Exit code: 0 done, 2 the command could not run.`;
 
 const WEB = /\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less)$/i;
+const QUOTED = new RegExp(String.raw`${NOT_COLOUR}(["'\`])(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklab|oklch)\([^()]*\))\1`, 'g');
 const COLOUR = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklab|oklch)\(\s*[\d.][^()]*\)/g;
 const PROPERTY_ROLE = (prop) => (/^(color|caret-?color|-webkit-text-fill-color|text-?decoration.*)$/i.test(prop) ? 'text' : /^(border|outline|column-?rule)/i.test(prop) ? 'border' : /^background/i.test(prop) ? 'background' : /^(box-?shadow|text-?shadow|filter)$/i.test(prop) ? 'shadow' : 'drawing');
 const CLASS_ROLE = (utility) => ({ text: 'text', decoration: 'text', placeholder: 'text', caret: 'text', bg: 'background', from: 'background', via: 'background', to: 'background', border: 'border', divide: 'border', outline: 'border', ring: 'border', shadow: 'shadow' })[utility] ?? 'drawing';
@@ -121,7 +122,7 @@ export function looseColours(app, cfg, names = themed(app, cfg)) {
     // React: only inside style={{ … }} is a colour surely CSS; elsewhere it may be for a canvas or a chart.
     if (/\.[jt]sx$/i.test(file)) {
       const styles = [...markup.matchAll(/\bstyle=\{\{[\s\S]*?\}\}/g)].map((m) => [m.index, m.index + m[0].length]);
-      for (const m of markup.matchAll(/(["'`])(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklab|oklch)\([^()]*\))\1/g)) {
+      for (const m of markup.matchAll(QUOTED)) {
         const css = styles.some(([a, b]) => m.index > a && m.index < b);
         const prop = markup.slice(Math.max(0, m.index - 60), m.index).match(/([\w-]+)["']?\s*[:=]\s*(?:\{\s*)?$/)?.[1] ?? '';
         add(m.index + 1, m[2], PROPERTY_ROLE(prop.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)), css ? (name) => `var(${name})` : null);

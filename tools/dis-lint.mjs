@@ -203,6 +203,10 @@ function visibleText(markup) {
   return out;
 }
 
+/** Code just before a `#…` text that is a place or an element, not a colour: `href="#add"`, `querySelector('#feed')`. */
+export const NOT_COLOUR = String.raw`(?<!(?:\b(?:href|xlinkHref|hash|id)\s*[=:]\s*\{?\s*|\bto=\{?\s*|(?:\b(?:querySelector(?:All)?|closest|matches|navigate|locator)|\$)\(\s*))`;
+const CODE_COLOUR = new RegExp(String.raw`${NOT_COLOUR}["'\`]#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|\b(?:rgba?|hsla?)\(\s*\d|\bColor\(\s*0x[0-9a-fA-F]+|\bColor\(\s*red:|\bColor\.fromA?RGBO?\(`, 'g');
+
 /** Values written inside Tailwind classes, such as `bg-[#fff]` or `rounded-[14px]`: [[rule, value, position]]. */
 export function* classValues(text) {
   for (const m of text.matchAll(/(?<=[\w-]-\[)(?:#[0-9a-fA-F]{3,8}|\d*\.?\d+(?:px|rem|ms|s))(?=\])/g)) {
@@ -394,7 +398,7 @@ export function lintCode(text, file, cfg, allowed, { token = () => '', spacing =
     const ln = plain[i].replace(/(?<!:)\/\/.*$/, '');
     if (/^\s*(export\s+)?(const|let|val|static\s+const|static\s+let)\s+[A-Z_][A-Z0-9_]*\s*[:=]/.test(ln)) continue; // token definitions
     // Colours: '#abc' in strings, rgb()/hsl(), Color(0xFF…), Color(red: …), Color.fromARGB(…).
-    for (const m of ln.matchAll(/["'`]#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(\s*\d|\bColor\(\s*0x[0-9a-fA-F]+|\bColor\(\s*red:|\bColor\.fromA?RGBO?\(/g)) add('hex', n, ` (${m[0]}…${token('hex', m[0].slice(1))})`);
+    for (const m of ln.matchAll(CODE_COLOUR)) add('hex', n, ` (${m[0]}…${token('hex', m[0].slice(1))})`);
     // Durations: '200ms' in strings, duration: 300 / Duration(milliseconds: 300) / tween(300) / .easeInOut(duration: 0.3).
     for (const m of ln.replace(/-\[[^\]]*\]/g, blank).matchAll(/["'`][^"'`]*\b\d+m?s\b[^"'`]*["'`]|\bDuration\(\s*milliseconds:\s*\d|\btween\(\s*(?:durationMillis\s*=\s*)?\d|\bduration:\s*[\d.]+|\bdurationMillis\s*=\s*\d/g)) {
       if (/transition|animation|duration|tween|Duration/i.test(ln)) add('motion', n, ` (${m[0].trim()})`);

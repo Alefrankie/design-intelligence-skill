@@ -23,6 +23,7 @@ In the plan, move a colour to another group, or out of its group, when it means 
 
 Exit code: 0 done, 2 the command could not run.`;
 
+const WEB = /\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less)$/i;
 const COLOUR = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklab|oklch)\(\s*[\d.][^()]*\)/g;
 const PROPERTY_ROLE = (prop) => (/^(color|caret-?color|-webkit-text-fill-color|text-?decoration.*)$/i.test(prop) ? 'text' : /^(border|outline|column-?rule)/i.test(prop) ? 'border' : /^background/i.test(prop) ? 'background' : /^(box-?shadow|text-?shadow|filter)$/i.test(prop) ? 'shadow' : 'drawing');
 const CLASS_ROLE = (utility) => ({ text: 'text', decoration: 'text', placeholder: 'text', caret: 'text', bg: 'background', from: 'background', via: 'background', to: 'background', border: 'border', divide: 'border', outline: 'border', ring: 'border', shadow: 'shadow' })[utility] ?? 'drawing';
@@ -80,7 +81,7 @@ export function looseColours(app, cfg, names = themed(app, cfg)) {
   const out = [];
   for (const file of walkOnce(src)) {
     const rel = norm(path.relative(src, file));
-    if (!/\.(svelte|vue|astro|html|tsx|jsx|css|scss|sass|less)$/i.test(file) || cfg.ignore.some((r) => r.test(rel)) || cfg.allow.hex.some((r) => r.test(rel))) continue;
+    if (!WEB.test(file) || cfg.ignore.some((r) => r.test(rel)) || cfg.allow.hex.some((r) => r.test(rel))) continue;
     const text = textOf(file);
     if (!/#[0-9a-f]{3}|\b(?:rgb|hsl|okl)/i.test(text)) continue;
     const lines = [0, ...[...text.matchAll(/\n/g)].map((m) => m.index + 1)];
@@ -330,6 +331,7 @@ function main() {
     if (!o['dry-run']) console.log(`Next: look at the app, compare the screens before and after with dis-capture compare, in every theme${dark.length ? '. The rules that gave each class its dark colour are no longer used for these ones: remove them' : added.length ? ', and give the new tokens a value in the dark theme if the app has one' : ''}.`);
     return 0;
   }
+  if (!walkOnce(path.join(o.app, cfg.src)).some((f) => WEB.test(f))) throw new Stop(`the palette reads the styles of web apps, and there are none in ${norm(path.join(o.app, cfg.src))}`);
   const names = themed(o.app, cfg);
   const uses = looseColours(o.app, cfg, names);
   const list = groups(uses, cssTokens(o.app, cfg), names);

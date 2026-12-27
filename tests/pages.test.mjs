@@ -29,7 +29,10 @@ function write(dir, files) {
   }
 }
 const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
-const run = (tool, ...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', `${tool}.mjs`), ...args], { encoding: 'utf8' });
+// The pages of an app DIS does not know go to the temporary folder: this run has its own, removed at the end.
+const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-pages-'));
+temporary.push(TEMP);
+const run = (tool, ...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', `${tool}.mjs`), ...args], { encoding: 'utf8', env: { ...process.env, TEMP, TMP: TEMP, TMPDIR: TEMP } });
 const written = (r, what) => r.stdout.match(new RegExp(`^${what}: (.+)$`, 'm'))?.[1] ?? assert.fail(r.stdout + r.stderr);
 
 /** Makes the plan of an app, keeps the groups `choose` says and applies it. */
@@ -92,6 +95,12 @@ test('palette: refuses a name that is taken by another colour and a colour in tw
   const dir = app(files);
   assert.match(palette(dir, (g) => (g[0].keep = true), '--dry-run').result.stdout, /would replace 1 colour/);
   assert.equal(read(dir, 'src/app.css'), files['src/app.css']);
+});
+
+test('palette: an app without web styles is not called tidy', () => {
+  const r = run('dis-palette', '--app', app({ 'src/main.rs': 'fn main() {}\n' }));
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /reads the styles of web apps, and there are none/);
 });
 
 test('palette: new tokens keep the indentation and the line endings of the stylesheet', () => {

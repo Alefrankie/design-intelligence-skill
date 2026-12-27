@@ -126,12 +126,15 @@ Each one is a single page, in English or Spanish, that your agent writes when yo
 | Ask for | You get | Tool |
 | --- | --- | --- |
 | *"Show me this screen in all its versions"* | The screen on a phone, in the other theme, with text at 200%, at 320 px, with longer texts and on a desktop, with what goes off the screen, is cut or is hard to read marked on it. | [`dis-views`](tools/dis-views.mjs) |
-| *"Show me options before you build it"* | Two to four solutions drawn with your app's colours, with what is for and against each. You answer A, B or C, and the decision is kept so nobody asks again. | [`dis-options`](tools/dis-options.mjs) |
-| *"Tidy up the colours"* | The colours written by hand, grouped by how similar they look. You choose which groups become a named colour; only then is the code changed. | [`dis-palette`](tools/dis-palette.mjs) |
+| *"Show me options before you build it"* | Two to four solutions drawn with your app's colours, with what is for and against each. You choose on the page and paste the answer in the chat, and the decision is kept so nobody asks again. | [`dis-options`](tools/dis-options.mjs) |
+| *"Tidy up the colours"* | The colours written by hand, grouped by how similar they look. You mark on the page which groups become a named colour, copy the answer and paste it in the chat; only then is the code changed. | [`dis-palette`](tools/dis-palette.mjs) |
 | *"Show me the design of the app"* | The direction, colours, type and shared components on one page, read from the code. | [`dis-guide`](tools/dis-guide.mjs) |
 | *"Is the design getting better or worse?"* | How the design findings changed over the last weeks of git history, next to how much the app grew. | [`dis-trend`](tools/dis-trend.mjs) |
+| *"How is this app doing?"* | What is agreed, how tidy the code is, whether your agents have DIS, one next step and links to all these pages. | [`dis-status`](tools/dis-status.mjs) |
 
-`dis-options` and `dis-trend` work with any technology; the other three are for web apps. `dis-views`, and the drawings of components in `dis-guide`, need Playwright in the app and the app running on your machine. They never open a live site.
+Pages and captures are kept in `.design-intelligence/evidence/`, outside git. Captures, with the *before and after* and *all its versions* pages, are removed when they are more than 30 days old and a new one is saved; the other pages stay.
+
+`dis-options`, `dis-trend` and `dis-status` work with any technology; the other three are for web apps. `dis-views`, and the drawings of components in `dis-guide`, need Playwright in the app and the app running on your machine. They never open a live site.
 
 ## Checking every commit
 

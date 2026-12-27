@@ -99,6 +99,7 @@ export function survey(app) {
   return {
     cfg,
     count: all.length,
+    findings: findings.length,
     colours: { names: names('hex'), ...loose('hex') },
     sizes: { spacing: names('spacing'), radius: names('radius'), motion: names('motion'), looseRadius: loose('radius').count, looseMotion: loose('motion').count },
     palette: [...palette].sort((a, b) => b[1] - a[1]).map(([name]) => name),

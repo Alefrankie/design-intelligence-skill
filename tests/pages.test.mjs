@@ -235,8 +235,35 @@ test('a new capture removes the ones of DIS older than a month, and nothing else
   assert.deepEqual([...others, ...Object.keys(cited), recent].filter((n) => !fs.existsSync(at(n))), []);
 });
 
+test('status: says how the app is, one next step and every page, whatever is missing', () => {
+  let next;
+  const page = (dir, lang = 'es') => {
+    const r = run('dis-status', '--app', dir, '--lang', lang);
+    next = written(r, 'next');
+    return fs.readFileSync(written(r, 'page'), 'utf8');
+  };
+  const css = ':root { --leaf: #2f5d46; }\n.a { color: var(--leaf); }\n';
+  assert.match(page(app({ 'src/app.css': css })), /DIS todavía no conoce esta app[\s\S]+Prepara el diseño de esta app con DIS/);
+  assert.match(page(app({ 'src/app.css': css, '.design-intelligence/direction.draft.md': 'x' })), /borrador[\s\S]+acordemos la dirección/);
+  const files = { 'src/app.css': css, '.design-intelligence/direction.md': '---\ndecision: .design-intelligence/direction.md\naccepted: 2026-01-31\n---\n# App\n\nPaper <and> one green leaf. More words.\n' };
+  const dir = app(files);
+  let html = page(dir);
+  assert.match(html, /Paper &lt;and&gt; one green leaf\.(?! More)/);
+  assert.match(html, /Enséñame esta pantalla en todas sus versiones/);
+  assert.equal(next, 'views');
+  assert.match(html, /no quedan colores sueltos/);
+  assert.match(html, /No se ha encontrado ningún agente/);
+  write(dir, { '.design-intelligence/people/ana.mjs': 'export default {', '.design-intelligence/evidence/options-2026-01-01T10-10-10-001Z.html': '<title>Old &amp; first?</title>', '.design-intelligence/evidence/options-2026-02-01T10-10-10-001Z.html': '<title>Where?</title>', '.design-intelligence/evidence/options-notes.html': 'mine' });
+  html = page(dir, 'en');
+  assert.equal(next, 'people', 'who is stopped goes before what was never looked at');
+  assert.match(html, /ana is waiting for a fix/);
+  assert.match(html, /<a href="options-2026-02-01T10-10-10-001Z\.html">[\s\S]+Where\?[\s\S]+1 older[\s\S]+Old &amp; first\?/);
+  assert.doesNotMatch(html, /options-notes/);
+  assert.match(page(app({ 'src/main.rs': 'fn main() {}\n', '.design-intelligence/direction.md': files['.design-intelligence/direction.md'] })), /solo para apps web/);
+});
+
 test('every page command explains itself and stops at an unknown option', () => {
-  for (const tool of ['dis-views', 'dis-options', 'dis-palette', 'dis-guide', 'dis-trend']) {
+  for (const tool of ['dis-views', 'dis-options', 'dis-palette', 'dis-guide', 'dis-trend', 'dis-status']) {
     assert.match(run(tool, '--help').stdout, /^Usage: /);
     const r = run(tool, '--colour');
     assert.equal(r.status, 2);

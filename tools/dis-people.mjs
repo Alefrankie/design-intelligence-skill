@@ -86,7 +86,15 @@ async function list(app) {
   if (!names.length) return console.log('Nobody is waiting for a fix.');
   for (const name of names) {
     const who = person(app, name);
-    const p = await load(who);
+    let p;
+    try {
+      p = await load(who);
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+      console.log(`${name}  is waiting, but not readable\n  ${e.message}\n`); // one broken script must not hide the rest
+      process.exitCode = 2;
+      continue;
+    }
     const last = read(who.record, null);
     console.log(`${name}  ${p.who}\n  wants    ${p.goal}\n  annoyed  ${p.left}\n  visits   ${last ? `${last.visits}, the last one ${last.reached ? 'reached the goal' : `failed: ${last.why}`}` : 'none saved yet'}\n`);
   }

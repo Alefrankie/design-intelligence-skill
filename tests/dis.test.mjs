@@ -1225,6 +1225,20 @@ test('dis-people: someone leaves only after repeating their visit with success, 
   assert.match(run('visit', 'pedro').stderr, /needs --base/);
 });
 
+test('dis-people: one script that cannot be read does not hide the other people', () => {
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-'));
+  const people = path.join(app, '.design-intelligence', 'people');
+  fs.mkdirSync(people, { recursive: true });
+  const script = (who) => `export default { who: '${who}', goal: 'Pay', left: 'No total', async visit() {} };`;
+  fs.writeFileSync(path.join(people, 'ana.mjs'), script('Ana, 30'));
+  fs.writeFileSync(path.join(people, 'beto.mjs'), 'export default {');
+  fs.writeFileSync(path.join(people, 'zoe.mjs'), script('Zoe, 50'));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-people.mjs'), '--app', app], { encoding: 'utf8' });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /Ana, 30[\s\S]+beto {2}is waiting, but not readable\n.+beto\.mjs cannot be read[\s\S]+Zoe, 50/);
+  fs.rmSync(app, { recursive: true, force: true });
+});
+
 test('dis-people: a visit that could not start does not count against the person', async () => {
   const app = makeApp();
   const people = path.join(app, '.design-intelligence/people');

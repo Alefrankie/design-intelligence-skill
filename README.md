@@ -141,7 +141,7 @@ The hook only sees what Claude Code and Codex edit. To check every commit of a r
 node ~/.agents/skills/design-intelligence-skill/tools/dis-check.mjs --install     # --uninstall removes it
 ```
 
-A commit that adds findings stops and says how to fix them. The findings the app already had do not count, and `git commit --no-verify` skips the check once. Only apps with a `.design-intelligence/direction.md` are checked. If the repository already manages its hooks (Husky, Lefthook…), nothing is changed and you get the line to add.
+A commit that adds findings stops and says how to fix them. The findings the app already had do not count, even when they move to another file or come from the other branch in a merge, and `git commit --no-verify` skips the check once. Only apps with a `.design-intelligence/direction.md` are checked. If the repository already manages its hooks (Husky, Lefthook…), nothing is changed and you get the line to add.
 
 In GitHub Actions, each finding appears next to its line in the pull request:
 

@@ -52,11 +52,29 @@ export function topFolder(from) {
   return path.resolve(git(from, ['rev-parse', '--show-toplevel']).toString().trim());
 }
 
+/** The commits being merged, when the next commit closes a merge: what they bring was accepted in their branch. */
+function merging(repo) {
+  let dir = path.join(repo, '.git');
+  try {
+    if (fs.statSync(dir).isFile()) dir = path.resolve(repo, fs.readFileSync(dir, 'utf8').replace(/^gitdir:\s*/, '').trim()); // another worktree
+    return fs.readFileSync(path.join(dir, 'MERGE_HEAD'), 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /** What a change adds: { findings, older, files }. Without `base`, the change is what is staged. */
 export function check(repo, base) {
   // Each entry is `:<modes> <old content> <new content> <status>`, then its path or paths. One process says it all.
   const what = base ? [`${base}...HEAD`] : ['--cached'];
-  const list = git(repo, ['diff', '--raw', '--no-abbrev', '-z', '-M', '--diff-filter=ACMR', ...what]).toString().split('\0');
+  let raw;
+  try {
+    raw = git(repo, ['diff', '--raw', '--no-abbrev', '-z', '-M', '--diff-filter=ACMRD', ...what]);
+  } catch (e) {
+    if (!base || !/ambiguous argument|bad revision|no merge base|unknown revision/.test(e.message)) throw e;
+    throw new Stop(`${base} and this branch cannot be compared: ${/no merge base/.test(e.message) ? 'their common history' : 'it'} is not in this copy of the repository. In CI, download the whole history (fetch-depth: 0 in actions/checkout)`);
+  }
+  const list = raw.toString().split('\0');
   const changes = [];
   for (let i = 0; i < list.length - 1; ) {
     const [, , before, now, status] = list[i++].split(' ');
@@ -66,6 +84,7 @@ export function check(repo, base) {
 
   const apps = new Map();
   const ui = [];
+  const others = base ? [] : merging(repo);
   for (const c of changes) {
     if (!UI_FILE.test(c.name)) continue;
     const file = path.join(repo, c.name);
@@ -76,31 +95,47 @@ export function check(repo, base) {
       if (cfg.problem) console.error(`dis-check: ${norm(app)}/.design-intelligence/lint.json is not valid (${cfg.problem}); the default settings apply.`);
       apps.set(app, { cfg, globals: globalClasses(app, cfg) });
     }
-    if (!norm(path.relative(path.join(app, apps.get(app).cfg.src), file)).startsWith('../')) ui.push({ file, app, now: c.now, before: c.before });
+    if (!norm(path.relative(path.join(app, apps.get(app).cfg.src), file)).startsWith('../')) ui.push({ file, app, now: c.now, before: [c.before, ...others.map((h) => `${h}:${c.name}`)] });
   }
 
-  const text = contents(repo, ui.flatMap((c) => [c.now, c.before]));
-  const findings = [];
+  const text = contents(repo, ui.flatMap((c) => [c.now, ...c.before]));
+  const added = [];
+  const gone = new Map(); // what the change takes out: in another file of the app it is not new, it moved
   let older = 0;
   for (const { file, app, now, before } of ui) {
-    if (!text.has(now)) continue; // a submodule or a link
     const { cfg, globals } = apps.get(app);
     const lint = (source) => {
       const lines = source.split('\n');
       return lintFile(file, app, cfg, globals, source).map((f) => ({ ...f, key: `${f.rule}|${(lines[f.line - 1] ?? '').trim()}` }));
     };
     // The same line twice is two findings: a copy of an old one is new.
-    const known = new Map();
-    for (const { key } of text.has(before) ? lint(text.get(before)) : []) known.set(key, (known.get(key) ?? 0) + 1);
-    for (const { key, ...f } of lint(text.get(now))) {
+    const count = (version) => {
+      const out = new Map();
+      for (const { key } of text.has(version) ? lint(text.get(version)) : []) out.set(key, (out.get(key) ?? 0) + 1);
+      return out;
+    };
+    const known = count(before[0]);
+    const own = new Map(known);
+    for (const version of before.slice(1)) for (const [key, n] of count(version)) known.set(key, Math.max(n, known.get(key) ?? 0));
+    for (const { key, ...f } of text.has(now) ? lint(text.get(now)) : []) {
       const left = known.get(key) ?? 0;
       if (left) {
         known.set(key, left - 1);
+        if (own.get(key)) own.set(key, own.get(key) - 1);
         older++;
-      } else findings.push(f);
+      } else added.push({ f, key: `${app}|${key}` });
     }
+    for (const [key, n] of own) if (n) gone.set(`${app}|${key}`, (gone.get(`${app}|${key}`) ?? 0) + n);
   }
-  return { findings, older, files: ui.length };
+  const findings = [];
+  for (const { f, key } of added) {
+    const left = gone.get(key) ?? 0;
+    if (left) {
+      gone.set(key, left - 1);
+      older++;
+    } else findings.push(f);
+  }
+  return { findings, older, files: ui.filter((c) => text.has(c.now)).length };
 }
 
 /** Where git runs this repository's own commit hook, and the line that starts the check. */

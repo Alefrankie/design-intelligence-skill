@@ -1154,6 +1154,46 @@ test('dis-check stops a commit only for the findings it adds', () => {
   assert.equal(fs.readFileSync(own, 'utf8'), '#!/bin/sh\necho mine\n', 'a hook of the user is never touched');
 });
 
+test('dis-check: moved code and the other side of a merge are not new findings', () => {
+  const repo = makeApp();
+  const env = { ...process.env, GITHUB_ACTIONS: '' };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.com', '-c', 'core.hooksPath=none', ...a], { cwd: repo, encoding: 'utf8', env });
+  const check = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', 'dis-check.mjs'), ...args], { cwd: repo, encoding: 'utf8', env });
+  const put = (name, ...colours) => fs.writeFileSync(path.join(repo, 'src', name), `<style>\n${colours.map((c, i) => `  .c${i} { color: ${c}; }`).join('\n')}\n</style>\n`);
+  const save = () => (git('add', '-A'), git('commit', '-qm', 'x'));
+  git('init', '-q', '-b', 'main');
+  put('Big.svelte', '#111111', '#222222');
+  fs.writeFileSync(path.join(repo, 'note'), 'start');
+  save();
+
+  fs.writeFileSync(path.join(repo, 'src/Part.svelte'), '<style>\n  .c1 { color: #222222; }\n</style>\n');
+  put('Big.svelte', '#111111');
+  git('add', '-A');
+  assert.match(check().stdout, /nothing new in 2 UI files/, 'a component split in two');
+  fs.writeFileSync(path.join(repo, 'src/Part.svelte'), '<style>\n  .c1 { color: #222222; }\n  .c1 { color: #222222; }\n</style>\n');
+  git('add', '-A');
+  assert.match(check().stdout, /1 new finding in/, 'moved once, copied once');
+  git('reset', '-q', '--hard');
+
+  git('switch', '-qc', 'other');
+  put('Theirs.svelte', '#333333');
+  fs.writeFileSync(path.join(repo, 'note'), 'theirs');
+  save();
+  git('switch', '-q', 'main');
+  fs.writeFileSync(path.join(repo, 'note'), 'mine');
+  save();
+  assert.notEqual(git('merge', 'other').status, 0, 'the note is in conflict');
+  fs.writeFileSync(path.join(repo, 'note'), 'both');
+  git('add', '-A');
+  assert.match(check().stdout, /nothing new in 1 UI file/, 'what the other branch brings');
+  put('Theirs.svelte', '#333333', '#444444');
+  git('add', '-A');
+  assert.match(check().stdout, /1 new finding in/, 'what is added while merging');
+
+  assert.match(check('--base', 'nowhere').stderr, /nowhere and this branch cannot be compared.*fetch-depth: 0/);
+});
+
 test('dis-people: someone leaves only after repeating their visit with success, and leaves nothing behind', () => {
   const app = makeApp();
   const people = path.join(app, '.design-intelligence/people');

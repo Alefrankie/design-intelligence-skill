@@ -24,6 +24,16 @@ if (Number(process.versions.node.split('.')[0]) < MIN_NODE) {
 }
 
 const args = process.argv.slice(2);
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(`Usage: node tools/install.mjs [--check | --uninstall]
+
+  (nothing)     install DIS in every agent of this machine, or update it
+  --check       say what is missing or outdated, without changing anything
+  --uninstall   remove what DIS added and leave the rest of each file as it is
+
+Exit code: 0 done, 1 it could not finish, 2 an option it does not know.`);
+  process.exit(0);
+}
 const CHECK = args.includes('--check');
 const UNINSTALL = args.includes('--uninstall');
 if (args.some((a) => !['--check', '--uninstall'].includes(a)) || (CHECK && UNINSTALL)) {
@@ -94,6 +104,20 @@ function withoutBlock(text) {
   return clean ? clean + eol : '';
 }
 
+/** Replaces a file in one step: these hold the user's own settings, and a cut half way must leave the old ones whole. */
+function save(file, text) {
+  const target = exists(file) ? fs.realpathSync(file) : file; // a link stays a link
+  const next = `${target}.dis-new`;
+  try {
+    fs.writeFileSync(next, text);
+    if (exists(target)) fs.chmodSync(next, fs.statSync(target).mode);
+    fs.renameSync(next, target);
+  } catch {
+    fs.rmSync(next, { force: true });
+    fs.writeFileSync(target, text); // Windows does not replace a file that another program has open
+  }
+}
+
 function write(file, next, current) {
   if (next === current) return log(UNINSTALL ? 'clean' : 'ok', norm(file));
   if (CHECK) return log('outdated', norm(file));
@@ -102,7 +126,7 @@ function write(file, next, current) {
     return log('removed', norm(file));
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, next);
+  save(file, next);
   log(current === '' ? 'created' : 'updated', norm(file));
 }
 
@@ -162,7 +186,7 @@ function hooks(file, want) {
       fs.unlinkSync(file);
       return log('removed', norm(file));
     }
-    fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+    save(file, JSON.stringify(data, null, 2) + '\n');
     return log('updated', norm(file));
   }
   const before = canonical(data);

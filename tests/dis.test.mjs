@@ -244,6 +244,36 @@ test('hook: Codex apply_patch is tracked without PreToolUse context', () => {
   assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' }, ['--agent', 'codex']).decision, 'block');
 });
 
+test('dis-lint: with a draft already written, it asks to finish it and not to write it again', () => {
+  const app = makeApp();
+  fs.renameSync(path.join(app, '.design-intelligence/direction.md'), path.join(app, '.design-intelligence/direction.draft.md'));
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/dis-lint.mjs'), '--app', app], { encoding: 'utf8' });
+  assert.match(r.stdout, /direction\.draft\.md is waiting/);
+});
+
+test('installer: --help explains itself and touches nothing', () => {
+  const home = tempDir('home');
+  const r = installer(home, '--help');
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /--uninstall +remove what DIS added/);
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test('installer: settings that are a link stay a link, and nothing half written is left', (t) => {
+  const home = tempDir('home');
+  fs.mkdirSync(path.join(home, '.claude'));
+  fs.writeFileSync(path.join(home, 'mine.json'), '{"model":"x"}\n');
+  try {
+    fs.symlinkSync(path.join(home, 'mine.json'), path.join(home, '.claude/settings.json'));
+  } catch {
+    return t.skip('this Windows does not allow links to files');
+  }
+  assert.equal(installer(home).status, 0);
+  assert.ok(fs.lstatSync(path.join(home, '.claude/settings.json')).isSymbolicLink());
+  assert.ok(JSON.parse(fs.readFileSync(path.join(home, 'mine.json'), 'utf8')).hooks.Stop);
+  assert.deepEqual(fs.readdirSync(home).filter((n) => n.endsWith('.dis-new')), []);
+});
+
 test('hook: ignores non-UI files', () => {
   const app = makeApp();
   assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: newSession(), cwd: app, tool_input: { file_path: path.join(app, 'README.md') } }), null);

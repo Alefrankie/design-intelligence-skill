@@ -463,6 +463,7 @@ export function checkConfig(app) {
 export function checkDirection(app) {
   const file = path.join(app, '.design-intelligence', 'direction.md');
   const fail = (msg) => [{ file, line: 1, rule: 'direction', msg: RULES.direction + msg }];
+  if (!fs.existsSync(file) && fs.existsSync(file.replace(/\.md$/, '.draft.md'))) return fail('direction.draft.md is waiting: agree on it with the user, fill in `decision:` and `accepted:`, and rename it to direction.md.');
   if (!fs.existsSync(file)) return fail('missing .design-intelligence/direction.md. Draft it from the code with tools/dis-init.mjs, then agree on it with the user.');
   const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '').replace(/\r\n/g, '\n');
   const fm = text.match(/^---\n([\s\S]*?)\n---/);

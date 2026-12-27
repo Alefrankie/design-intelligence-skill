@@ -370,6 +370,9 @@ test('capture evidence must be from this session and must not contradict the cla
   assert.ok(p2.some((x) => /may be cut/.test(x)));
   const p3 = checkReply(reply(['Layout stability: satisfied, see dis-capture-missing.json.'], 'dis-capture-missing.json'), { bases: [app] });
   assert.ok(p3.some((x) => /dis-capture-missing\.json, which does not exist/.test(x)));
+  const blank = manifest(app, 'blank', { contrast: 'unverified: no text to check in phone' });
+  const p4 = checkReply(reply([`Contrast: satisfied, measured in ${blank}.`], blank), { bases: [app] });
+  assert.ok(p4.some((x) => /no text to check in phone/.test(x)), 'what was not seen does not pass');
 });
 
 test('capture analysis turns frames into verdicts', async () => {

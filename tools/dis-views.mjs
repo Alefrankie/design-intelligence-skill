@@ -22,6 +22,7 @@ const USAGE = `Usage: node dis-views.mjs --app <folder> --url <local address> [o
 Exit code: 0 nothing fails, 1 something fails, 2 the command could not run.`;
 
 const TALLEST = 4000; // px of a long page that are looked at
+const PATIENCE = 10_000; // ms that a slow screen has to show its content
 
 const TEXT = {
   en: {
@@ -34,6 +35,9 @@ const TEXT = {
     oneTheme: 'Looks the same as the first one: no other theme was found.',
     noGrow: 'The text does not grow with the browser’s font size, because its size is written in px. Only zoom enlarges it.',
     unsure: (n) => `${count('en', n, 'text', 'texts')} over a photo or a gradient could not be measured.`,
+    blank: 'No text shows here, so there was nothing to check.',
+    loading: 'It had not finished loading, so something may be missing.',
+    landed: (to) => `The app went to ${to}: that is the screen you see here.`,
     long: `Only the first ${TALLEST} px of the page were looked at.`,
     limits: 'It checks what goes off the screen, cut text and contrast of text. The rest is for you to look at.',
   },
@@ -47,6 +51,9 @@ const TEXT = {
     oneTheme: 'Se ve igual que el primero: no se ha encontrado otro tema.',
     noGrow: 'La letra no crece con el tamaño de letra del navegador, porque está escrita en px. Solo la agranda el zoom.',
     unsure: (n) => `No se ha podido medir ${count('es', n, 'texto', 'textos')} sobre una foto o un degradado.`,
+    blank: 'Aquí no se ve ningún texto, así que no había nada que comprobar.',
+    loading: 'No había terminado de cargar, así que puede faltar algo.',
+    landed: (to) => `La app te llevó a ${to}: esa es la pantalla que ves aquí.`,
     long: `Solo se han mirado los primeros ${TALLEST} px de la página.`,
     limits: 'Comprueba lo que se sale de la pantalla, el texto cortado y el contraste del texto. El resto queda a tu vista.',
   },
@@ -196,11 +203,45 @@ export function legibility({ colour: [r, g, b, a], limit, plain, box: [x, y, w, 
   return ratio < limit ? { ratio, behind: p } : { unsure: true };
 }
 
+/** Waits for the screen: the time asked for and then, only if it is still empty or asking for data, until it is ready. */
+async function settle(page, wait, asking) {
+  await page.waitForTimeout(wait);
+  const start = Date.now();
+  let quiet = 0;
+  // Empty and asking for nothing, it is not a slow connection: a few seconds are enough to know.
+  while (Date.now() - start < (asking.size ? PATIENCE : PATIENCE * 0.4)) {
+    const ready = !asking.size && (await page.evaluate(() => Boolean(document.body?.innerText.trim()) && !document.querySelector('[aria-busy=true]')).catch(() => false)); // it may be going to another address
+    if (ready && (!quiet || Date.now() - quiet >= 300)) return true;
+    if (!ready) quiet = Date.now();
+    await page.waitForTimeout(100);
+  }
+  return false;
+}
+
+/** Runs in the page: how much taller the screen must be to show the whole list or panel that scrolls inside it. */
+function hidden() {
+  if (document.documentElement.scrollHeight > innerHeight + 1) return 0; // the page itself scrolls: all of it is looked at
+  let most = 0;
+  for (const el of document.querySelectorAll('body, body *')) {
+    const more = el.scrollHeight - el.clientHeight;
+    if (more > most && el.clientWidth * el.clientHeight > innerWidth * innerHeight * 0.4 && /auto|scroll/.test(getComputedStyle(el).overflowY)) most = more;
+  }
+  return most;
+}
+
 /** One version of the screen: { shot, faults, notes }. `firstShot` is the promise of the first one, for the other theme to compare. */
 async function look(browser, view, { url, session, before, wait }, firstShot) {
   const context = await browser.newContext({ viewport: { width: view.width, height: view.height }, colorScheme: view.dark ? 'dark' : 'light', locale: view.locale, hasTouch: view.width < 600, storageState: session, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
+    // What the screen is still waiting for; a connection that stays open on purpose is not that.
+    const asking = new Set();
+    const errors = [];
+    let ready = true;
+    page.on('request', (r) => /^(document|script|stylesheet|fetch|xhr)$/.test(r.resourceType()) && asking.add(r));
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => asking.delete(r));
+    page.on('response', (r) => /event-stream|ndjson/.test(r.headers()['content-type'] ?? '') && asking.delete(r.request()));
+    page.on('pageerror', (e) => errors.push(e.message.split('\n')[0]));
     // Nothing here should leave this machine as a page: a link or a redirect outside stops.
     await context.route((u) => /^https?:$/.test(u.protocol) && !isLocal(u), (route) => (route.request().isNavigationRequest() ? route.abort() : route.fallback()));
     const response = await page.goto(url, { waitUntil: 'load', timeout: 60_000 }).catch((e) => {
@@ -210,15 +251,25 @@ async function look(browser, view, { url, session, before, wait }, firstShot) {
     const notes = [];
     if (view.large) {
       const size = () => page.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())).reduce((s, e) => s + parseFloat(getComputedStyle(e).fontSize), 0));
-      await page.waitForTimeout(wait);
+      ready = await settle(page, wait, asking);
       const normal = await size();
       await page.addStyleTag({ content: 'html{font-size:200%!important}' });
       if (normal && (await size()) < normal * 1.1) notes.push('noGrow');
     }
-    await page.waitForTimeout(wait);
+    if (!ready) await page.waitForTimeout(wait);
+    else ready = await settle(page, wait, asking);
+    if (!ready) notes.push('loading');
     if (before) await before(page);
     if (view.longer) await page.evaluate(lengthen);
     await page.evaluate(() => document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(done))));
+
+    // A list that scrolls inside a fixed frame would only show its first part.
+    const more = await page.evaluate(hidden);
+    if (more) {
+      await page.setViewportSize({ width: view.width, height: Math.min(TALLEST, view.height + more) });
+      await page.waitForTimeout(200);
+      if (view.height + more > TALLEST) notes.push('long');
+    }
 
     const take = async () => {
       const height = await page.evaluate((t) => Math.min(t, Math.max(innerHeight, document.documentElement.scrollHeight)), TALLEST);
@@ -253,6 +304,7 @@ async function look(browser, view, { url, session, before, wait }, firstShot) {
       if (!known) return faults.set(key, { ...fault, key, count: 1, boxes: [fault.box] });
       known.count++;
       known.px = Math.max(known.px ?? 0, fault.px ?? 0);
+      if (fault.limit) known.limit = Math.max(known.limit, fault.limit);
       if (known.boxes.length < 20) known.boxes.push(fault.box);
     };
     // What goes past the edge usually has one cause, so it is one thing to fix.
@@ -262,10 +314,11 @@ async function look(browser, view, { url, session, before, wait }, firstShot) {
     for (const t of found.texts) {
       const m = legibility(t, full, bare);
       if (m?.unsure) unsure++;
-      else if (m && m.ratio < t.limit) add(`contrast ${t.colour.map((v) => Math.round(v * 20)).join()} ${m.behind} ${t.limit}`, { kind: 'contrast', text: t.text, at: t.at, box: t.box, ratio: m.ratio, limit: t.limit });
+      else if (m && m.ratio < t.limit) add(`contrast ${t.colour.map((v) => Math.round(v * 20)).join()} ${m.behind}`, { kind: 'contrast', text: t.text, at: t.at, box: t.box, ratio: m.ratio, limit: t.limit });
     }
     if (found.height > TALLEST) notes.push('long');
-    return { ...view, shot, size: [full.width, full.height], faults: [...faults.values()], notes, unsure, texts: found.texts.length, landed: found.url };
+    if (!found.texts.length) notes.push('blank');
+    return { ...view, shot, size: [full.width, full.height], faults: [...faults.values()], notes, unsure, texts: found.texts.length, landed: found.url, errors };
   } finally {
     await context.close();
   }
@@ -295,12 +348,14 @@ export async function views({ app, url, session, before, locale, wait = 800 }) {
     const first = look(browser, list[0], how);
     const light = first.then((v) => v.shot, () => null);
     const done = await Promise.all([first, ...list.slice(1).map((v) => look(browser, v, how, light))]);
+    if (done.every((v) => !v.texts)) throw new Stop(`${url} shows no text, so there is nothing to check${done[0].errors.length ? `. The page failed: ${done[0].errors[0]}` : done[0].notes.includes('loading') ? ': it is still empty after waiting. Is the app ready, and is the address right?' : ''}`);
     const faults = new Map();
     for (const v of done) {
       for (const f of v.faults) {
         const known = faults.get(f.key) ?? { ...f, count: 0, in: [] };
         known.count = Math.max(known.count, f.count);
         if (f.px) known.px = Math.max(known.px, f.px);
+        if (f.limit) known.limit = Math.max(known.limit, f.limit); // large text needs less, and it is the same colour to change
         known.in.push(v.id);
         faults.set(f.key, known);
       }
@@ -343,14 +398,14 @@ export function page({ views: list, faults }, { lang, url, locale }) {
     const [w, h] = v.size;
     const marks = own.flatMap((f) => f.boxes.map(([x, y, bw, bh], i) => `<span class="at${x / w < 0.12 ? ' left' : ''}"${i ? '' : ` id="${v.id}-${number.get(f.key)}"`} style="left:${(x / w) * 100}%;top:${(y / h) * 100}%;width:${(Math.min(bw, w - x) / w) * 100}%;height:${(bh / h) * 100}%"><b class="n">${number.get(f.key)}</b></span>`));
     const notes = [...v.notes.map((n) => t[n]), ...(v.unsure ? [t.unsure(v.unsure)] : [])];
-    return `<figure${v.width > 600 ? ' class="wide"' : ''}><figcaption>${label(v)}<p>${own.length ? `${t.fails}${own.map((f) => `<a class="n" href="#${v.id}-${number.get(f.key)}">${number.get(f.key)}</a>`).join('')}` : `<span class="good">${t.ok}</span>`}</p>${notes.map((n) => `<p class="soft">${n}</p>`).join('')}</figcaption>
+    return `<figure${v.width > 600 ? ' class="wide"' : ''}><figcaption>${label(v)}<p>${own.length ? `${t.fails}${own.map((f) => `<a class="n" href="#${v.id}-${number.get(f.key)}">${number.get(f.key)}</a>`).join('')}` : v.texts ? `<span class="good">${t.ok}</span>` : ''}</p>${notes.map((n) => `<p class="soft">${n}</p>`).join('')}</figcaption>
 <div class="screen" tabindex="0" role="group" aria-label="${escapeHtml(title(v))}" style="aspect-ratio:${v.width}/${Math.min(h, v.height)}"><div class="in"><img alt="${escapeHtml(title(v))}" src="data:image/png;base64,${v.shot.toString('base64')}">${marks.join('')}</div></div></figure>`;
   };
   return shell({
     lang, title: t.title, style: STYLE,
     body: `<h1>${t.title}</h1>
 <p>${t.summary(list.length, faults.length)}</p>
-<p class="soft"><code>${escapeHtml(url)}</code></p>
+<p class="soft"><code>${escapeHtml(url)}</code></p>${list[0].landed === new URL(url).pathname ? '' : `\n<p><strong>${escapeHtml(t.landed(list[0].landed))}</strong></p>`}
 ${faults.length ? `<ol class="fix">${faults.map((f, i) => `<li><span class="n">${i + 1}</span><div>${escapeHtml(say(f))}.<br><span class="soft">${f.in.length === list.length ? t.all : t.where + escapeHtml(new Intl.ListFormat(lang).format(f.in.map((id) => title({ id }))))}. <code>${escapeHtml(f.at)}</code></span></div></li>`).join('\n')}</ol>` : ''}
 <div class="views">${list.map(figure).join('\n')}</div>
 <p class="soft limits">${t.limits}</p>`,
@@ -358,9 +413,12 @@ ${faults.length ? `<ol class="fix">${faults.map((f, i) => `<li><span class="n">$
 }
 
 /** What the manifest says, in the words dis-reply reads. */
-function verdicts({ views: list, faults }) {
+export function verdicts({ views: list, faults }, url) {
   const of = (kinds, only = () => true) => faults.filter((f) => kinds.includes(f.kind) && f.in.some(only));
-  const say = (some, fine) => (some.length ? `fails: ${some.map((f) => `${f.kind} "${f.text}" ${f.at} (${f.in.join(', ')})${f.ratio ? ` ${f.ratio.toFixed(2)}:1` : ''}`).join('; ')}` : fine);
+  const at = list[0].landed === new URL(url).pathname ? '' : `; seen on ${list[0].landed}, where the app went`;
+  const blank = list.filter((v) => !v.texts).map((v) => v.id);
+  const loading = list.some((v) => v.notes.includes('loading')) ? '; it had not finished loading' : '';
+  const say = (some, fine) => (some.length ? `fails: ${some.map((f) => `${f.kind} "${f.text}" ${f.at} (${f.in.join(', ')})${f.ratio ? ` ${f.ratio.toFixed(2)}:1` : ''}`).join('; ')}` : blank.length ? `unverified: no text to check in ${blank.join(', ')}` : fine) + loading + at;
   const unsure = list.reduce((n, v) => n + v.unsure, 0);
   return {
     contrast: say(of(['contrast']), `text passes in ${list.length} versions${unsure ? `; ${unsure} over images not measured` : ''}`),
@@ -391,11 +449,12 @@ async function main() {
   const html = path.join(dir, `views-${id}.html`);
   fs.writeFileSync(html, page(result, o));
   const manifest = path.join(dir, `dis-capture-${id}.json`);
-  const v = verdicts(result);
+  const v = verdicts(result, o.url);
   fs.writeFileSync(manifest, JSON.stringify({ tool: 'dis-capture', mode: 'views', url: o.url, captured_at: captured, files: [html], page: html, verdicts: v }, null, 2));
   console.log(`page: ${norm(html)}\nmanifest: ${norm(manifest)}`);
   const landed = result.views[0].landed;
   if (landed !== new URL(o.url).pathname) console.log(`note: the app went to ${landed}; to enter signed in, pass --session`);
+  for (const e of new Set(result.views.flatMap((w) => w.errors))) console.log(`note: the page had an error: ${e}`);
   for (const w of result.views) for (const n of w.notes) console.log(`note (${w.id}): ${TEXT.en[n]}`);
   for (const [k, text] of Object.entries(v)) console.log(`${k}: ${text}`);
   const elsewhere = result.faults.filter((f) => f.kind !== 'contrast' && !f.in.some((x) => ['large', 'narrow', 'longer', 'locale'].includes(x)));

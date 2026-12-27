@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { guide } from '../tools/dis-guide.mjs';
-import { views } from '../tools/dis-views.mjs';
+import { page as viewsPage, verdicts, views } from '../tools/dis-views.mjs';
 
 const app = process.argv[process.argv.indexOf('--app') + 1];
 if (!process.argv.includes('--app') || !app) {
@@ -29,11 +29,20 @@ const PAGES = {
   ),
   // Dark from the start; the light theme is an attribute, not the system setting.
   '/dark-first': html(`html[data-theme=light] body{background:#fff;color:#bbb}html:not([data-theme=light]) body{background:#111;color:#eee}`, `<p>Words</p>`),
+  // What a screen can hide: a list with its own scroll, content that takes its time, another screen, or nothing.
+  '/shell': html('body{height:100vh;overflow:hidden;display:grid;grid-template-rows:auto 1fr}main{overflow:auto}.pale{color:#ccc}', `<p>Orders</p><main>${'<p>One more order</p>'.repeat(40)}<p class="pale">Not paid</p></main>`),
+  '/slow': html('.pale{color:#ccc}', `<div id="list"></div><script>fetch('/data').then((r) => r.text()).then((t) => { list.innerHTML = '<p class="pale">' + t + '</p>'; })</script>`),
+  '/empty': html('', `<script>throw new Error('orders is not defined')</script>`),
+  '/moves': html('', `<p>One moment</p><script>setTimeout(() => location.replace('/px'), 60)</script>`),
+  '/stream': html('', `<p>Live orders</p><script>fetch('/live')</script>`),
+  '/sizes': html('p{color:#aaa}.big{font-size:30px}', '<p>Small</p><p class="big">Large</p>'),
   '/px': html(`p{font-size:14px}`, `<p>Fixed size</p>`),
   '/parts': html(`button{padding:8px 16px}`, `<div id="root"><button class="main">Save</button><button class="quiet">Cancel</button><button class="main">Save again</button></div>
     <script>for(const b of document.querySelectorAll('button'))b.__svelte_meta={loc:{file:'src/lib/components/Button.svelte'}};root.__svelte_meta={loc:{file:'src/A.svelte'}}</script>`),
 };
 const server = http.createServer((req, res) => {
+  if (req.url === '/data') return setTimeout(() => res.end('Late order'), 1500);
+  if (req.url === '/live') return res.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: 1\n\n');
   if (!PAGES[req.url]) return res.writeHead(404).end();
   res.setHeader('content-type', 'text/html;charset=utf-8');
   res.end(PAGES[req.url]);
@@ -56,6 +65,18 @@ try {
   assert.equal(of('cut', 'Cut in half').in.length, 6);
   console.log('PASS  what goes off the screen, is cut or is hard to read is found, and only in the versions where it happens');
 
+  const nothing = assert.rejects(look('/empty'), /shows no text.*orders is not defined/); // the slowest: it goes on beside the others
+  const [shell, slow, sizes, moved, stream] = await Promise.all(['/shell', '/slow', '/sizes', '/moves', '/stream'].map(look));
+  assert.ok(!stream.views.some((v) => v.notes.includes('loading')), 'a connection left open on purpose is not a slow screen');
+  assert.deepEqual(shell.faults.map((f) => f.text), ['Not paid'], 'the end of a list that scrolls on its own');
+  assert.deepEqual(slow.faults.map((f) => [f.text, f.in.length]), [['Late order', 6]]);
+  assert.deepEqual(sizes.faults.map((f) => [f.text, f.count, f.limit]), [['Small', 2, 4.5]], 'one colour is one thing to fix, whatever the size');
+  assert.match(viewsPage(moved, { lang: 'en', url: `${base}/moves` }), /The app went to \/px/);
+  assert.match(verdicts(moved, `${base}/moves`).contrast, /seen on \/px/);
+  assert.match(verdicts({ ...moved, views: moved.views.map((v) => ({ ...v, texts: 0 })) }, `${base}/px`).contrast, /^unverified/);
+  await nothing;
+  console.log('PASS  a list with its own scroll and a slow screen are seen whole, and what was not seen does not pass');
+
   const dark = await look('/dark-first');
   assert.equal(dark.views[1].id, 'light');
   assert.deepEqual(dark.faults.map((f) => [f.kind, f.in]), [['contrast', ['light']]]);
@@ -74,6 +95,7 @@ try {
   assert.match(page, /<img alt="Button"/);
   console.log('PASS  the guide draws a shared component once for each look');
 } finally {
+  server.closeAllConnections();
   server.close();
   fs.rmSync(path.join(dir, 'app/node_modules'), { force: true }); // only the link: its target is the app under test
   fs.rmSync(dir, { recursive: true, force: true });

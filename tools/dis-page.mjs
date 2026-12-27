@@ -3,6 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// Without this feature every command would do nothing and end well: in CI, a check that passes without looking.
+// The hook works without it, and stopping it would stop the agent's edit.
+if (import.meta.main === undefined && !/dis-hook\.mjs$/.test(process.argv[1] ?? '')) {
+  console.error(`DIS needs Node.js 26 or later; this is ${process.version}.`);
+  process.exit(2);
+}
+
 export const norm = (p) => p.replace(/\\/g, '/');
 export const escapeHtml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 

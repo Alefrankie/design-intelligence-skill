@@ -5,6 +5,7 @@
 // as not initialized until the user accepts a direction and it is saved as direction.md. Never overwrites a file.
 import fs from 'node:fs';
 import path from 'node:path';
+import './dis-page.mjs'; // says so when Node.js is too old
 import { globalClasses, lintFile, loadConfig, textOf as read, walkOnce, wording } from './dis-lint.mjs';
 import { cssTokens, tokensByKind, tokensIn } from './dis-tokens.mjs';
 

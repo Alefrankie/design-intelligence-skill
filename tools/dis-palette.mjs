@@ -203,7 +203,7 @@ const STYLE = `
 .group{display:grid;grid-template-columns:2ch 88px minmax(0,1fr) auto;gap:4px 18px;align-items:center;padding:16px 0;border-top:1px solid var(--line)}
 .groups{margin:28px 0 0;padding:0;list-style:none;border-bottom:1px solid var(--line)}
 .swatch{display:grid;grid-template-columns:2fr 1fr;height:60px;border:1px solid var(--line);forced-color-adjust:none}
-.swatch i{grid-column:2}.all{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}.all i{min-width:28px;height:28px;border:1px solid var(--line);forced-color-adjust:none;font:normal .8rem/26px system-ui,sans-serif;text-align:center}h3 code{font-size:1.05rem}
+.swatch i{grid-column:2}.all{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 0;padding:0;list-style:none}.all li{display:flex;align-items:center;gap:6px}.all i{width:24px;height:24px;border:1px solid var(--line);forced-color-adjust:none}h3 code{font-size:1.05rem}
 .num{font-variant-numeric:tabular-nums;color:var(--soft);text-align:right}.after{margin-top:20px}h1~p{margin-top:8px}
 @media(max-width:600px){.group{grid-template-columns:2ch 56px minmax(0,1fr)}.group>.num:last-child{grid-column:3;text-align:left}}`;
 
@@ -216,7 +216,7 @@ export function page(list, uses, lang) {
   const manual = uses.filter((u) => !u.swap).length;
   const rest = list.slice(shown.length);
   const group = (g, i) => `<li class="group"><span class="num">${i + 1}</span><div class="swatch" style="background:${g.value}">${g.dark ? `<i style="background:${g.dark}"></i>` : ''}</div>
-<div><h3><code>${escapeHtml(g.name)}</code></h3><span class="soft">${g.value}${g.dark ? ` (${t.dark} ${g.dark})` : ''}, ${g.exists ? t.exists : t.fresh}. ${new Intl.ListFormat(lang, { type: 'unit' }).format(g.roles.map(([r, n]) => `${t.roles[r]} ${n}`))}</span>${g.colours.length > 1 ? `<div class="all">${g.colours.map((c, k) => `<i style="background:${c.value};color:${parseColour(c.value)[0] > 0.62 ? '#000' : '#fff'}" title="${c.value}: ${t.uses(c.uses)}">${letter(k)}</i>`).join('')}</div>` : ''}</div>
+<div><h3><code>${escapeHtml(g.name)}</code></h3><span class="soft">${g.value}${g.dark ? ` (${t.dark} ${g.dark})` : ''}, ${g.exists ? t.exists : t.fresh}. ${new Intl.ListFormat(lang, { type: 'unit' }).format(g.roles.map(([r, n]) => `${t.roles[r]} ${n}`))}</span>${g.colours.length > 1 ? `<ul class="all">${g.colours.map((c, k) => `<li><i style="background:${c.value}"></i>${letter(k)} <code>${c.value}</code> <span class="soft">×${c.uses}</span></li>`).join('')}</ul>` : ''}</div>
 <div class="num">${t.colours(g.colours.length)}, ${t.uses(g.uses)}</div></li>`;
   return shell({
     lang, title: t.title, style: STYLE,

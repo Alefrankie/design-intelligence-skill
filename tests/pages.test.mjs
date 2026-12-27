@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { withTokens } from '../tools/dis-palette.mjs';
+import { hexOf, parseColour } from '../tools/dis-tokens.mjs';
 import { contrast, legibility } from '../tools/dis-views.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -49,6 +50,7 @@ test('palette: similar colours are joined, tints of another hue are not, and not
   assert.ok(groups.every((g) => g.keep === false));
   assert.equal(read(dir, 'src/app.css'), css);
   assert.match(fs.readFileSync(written(r, 'page'), 'utf8'), /La app tiene 4 colores escritos a mano, usados 5 veces/);
+  assert.match(fs.readFileSync(written(r, 'page'), 'utf8'), /<\/i>b <code>#6b6e64<\/code> <span class="soft">×1<\/span>/, 'the value of each colour is there to read, not only under the mouse');
   assert.match(run('dis-palette', '--app', dir, '--apply', written(r, 'plan')).stderr, /keeps no group/);
 });
 
@@ -153,8 +155,12 @@ test('guide: says the direction, the colours with their uses and both themes, th
   });
   const r = run('dis-guide', '--app', dir, '--lang', 'en');
   const html = fs.readFileSync(written(r, 'page'), 'utf8');
-  for (const part of [/Paper and one green leaf\./, /accepted on January 31, 2026/, /<li>No pills\.<\/li>/, /<b>leaf<\/b><span>(Background, text|Text, background)<\/span><span class="soft">2 uses/, /<i style="background:oklab/, /Main action\. One per screen/, /In 2 files/, /nothing uses: <code>--lost<\/code>/, /1 colour written by hand in 1 file/]) assert.match(html, part);
+  for (const part of [/Paper and one green leaf\./, /accepted on January 31, 2026/, /<li>No pills\.<\/li>/, /<b>leaf<\/b><code>#2f5d46 \/ #9bd6a5<\/code><span>(Background, text|Text, background)<\/span><span class="soft">2 uses/, /<i style="background:oklab/, /Main action\. One per screen/, /In 2 files/, /nothing uses: <code>--lost<\/code>/, /1 colour written by hand in 1 file/]) assert.match(html, part);
   assert.equal(run('dis-guide', '--app', dir, '--url', 'https://example.com/').status, 2);
+});
+
+test('a colour goes to OKLab and back to the value people write', () => {
+  for (const hex of ['#000000', '#ffffff', '#2f5d46', '#fb5072', '#0000ff', '#12345680']) assert.equal(hexOf(parseColour(hex)), hex);
 });
 
 test('trend: compares versions with today’s rules, weighs the size and follows renamed files', () => {

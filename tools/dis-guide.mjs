@@ -7,7 +7,7 @@ import { survey } from './dis-init.mjs';
 import { textOf, walkOnce } from './dis-lint.mjs';
 import { Stop, command, count, escapeHtml, evidence, norm, options, shell } from './dis-page.mjs';
 import { isLocal, loadPlaywright } from './dis-persona.mjs';
-import { cssTokens, tokensByKind } from './dis-tokens.mjs';
+import { cssTokens, hexOf, tokensByKind } from './dis-tokens.mjs';
 
 const USAGE = `Usage: node dis-guide.mjs --app <folder> [--url <local address>]... [options]
 
@@ -26,7 +26,7 @@ const TEXT = {
     title: (n) => `${n}: its design`, accepted: (d) => `Direction accepted on ${d}. `, draft: 'No direction has been accepted yet. ', read: (d) => `Read from the code on ${d}.`,
     preferences: 'What you have decided', decisions: (n) => `See the ${n} decisions`, colours: 'Colours', noColours: 'The app does not name its colours yet.', type: 'Type', noType: 'The code does not declare a typeface.',
     parts: 'Shared components', noParts: 'No component is used in two or more files.', tidy: 'To tidy up', allTidy: 'Nothing: every colour has a name and nothing is built twice.',
-    uses: (n) => count('en', n, 'use', 'uses'), files: (n) => `In ${count('en', n, 'file', 'files')}`, split: 'The narrow part is the same colour in the other theme.', other: 'in the other theme', roles: { text: 'text', background: 'background', border: 'borders' },
+    uses: (n) => count('en', n, 'use', 'uses'), files: (n) => `In ${count('en', n, 'file', 'files')}`, split: 'The narrow part, and the second value, are the same colour in the other theme.', roles: { text: 'text', background: 'background', border: 'borders' },
     more: (n) => `And ${count('en', n, 'more', 'more')}.`, sizes: 'Sizes: ',
     notDrawn: (n) => `${count('en', n, 'component was', 'components were')} not on the screens that were opened, so only the name is shown.`,
     noApp: 'The components are not drawn because the app was not running.', localFont: 'If a typeface is not installed on this computer, a similar one is shown.',
@@ -38,7 +38,7 @@ const TEXT = {
     title: (n) => `${n}: su diseño`, accepted: (d) => `Dirección aceptada el ${d}. `, draft: 'Todavía no hay una dirección aceptada. ', read: (d) => `Sacado del código el ${d}.`,
     preferences: 'Lo que has decidido', decisions: (n) => `Ver las ${n} decisiones`, colours: 'Colores', noColours: 'La app todavía no pone nombre a sus colores.', type: 'Letra', noType: 'El código no declara ninguna letra.',
     parts: 'Piezas compartidas', noParts: 'Ningún componente se usa en dos archivos o más.', tidy: 'Por ordenar', allTidy: 'Nada: todos los colores tienen nombre y no hay nada hecho dos veces.',
-    uses: (n) => count('es', n, 'uso', 'usos'), files: (n) => `En ${count('es', n, 'archivo', 'archivos')}`, split: 'La franja estrecha es el mismo color en el otro tema.', other: 'en el otro tema', roles: { text: 'texto', background: 'fondo', border: 'bordes' },
+    uses: (n) => count('es', n, 'uso', 'usos'), files: (n) => `En ${count('es', n, 'archivo', 'archivos')}`, split: 'La franja estrecha y el segundo valor son el mismo color en el otro tema.', roles: { text: 'texto', background: 'fondo', border: 'bordes' },
     more: (n) => `Y ${count('es', n, 'más', 'más')}.`, sizes: 'Tamaños: ',
     notDrawn: (n) => `${count('es', n, 'pieza no estaba', 'piezas no estaban')} en las pantallas abiertas, así que solo ${n === 1 ? 'aparece' : 'aparecen'} con su nombre.`,
     noApp: 'Las piezas no se han dibujado porque la app no estaba en marcha.', localFont: 'Si una letra no está instalada en este equipo, se ve otra parecida.',
@@ -77,15 +77,15 @@ function purposes(app, components) {
   }));
 }
 
-/** The named colours of the app with what they are used for: [{ name, main, other, uses, roles }], `other` its value in a second theme. */
+/** The named colours of the app with what they are used for: [{ name, main, hex, other, otherHex, uses, roles }], `other` its value in a second theme. */
 export function colours(app, cfg) {
   const tokens = cssTokens(app, cfg);
   const known = new Map();
   for (const t of tokensByKind(tokens).hex) {
     const c = known.get(t.name) ?? { name: t.name, uses: 0, roles: new Map() };
     const value = `oklab(${t.value.slice(0, 3).map((v) => +v.toFixed(4)).join(' ')} / ${t.value[3]})`;
-    if (!c.main) c.main = value;
-    else if (value !== c.main) c.other ??= value; // the other theme, whichever it is
+    if (!c.main) [c.main, c.hex] = [value, hexOf(t.value)];
+    else if (value !== c.main && !c.other) [c.other, c.otherHex] = [value, hexOf(t.value)]; // the other theme, whichever it is
     known.set(t.name, c);
   }
   const files = walkOnce(path.join(app, cfg.src));
@@ -215,7 +215,7 @@ function page({ app, lang, seen, record, list, purpose, drawing }) {
   const used = list.filter((c) => c.uses);
   const unused = list.filter((c) => !c.uses).map((c) => c.name);
   const shown = used.slice(0, 24);
-  const colour = (c) => `<div><span class="swatch" style="background:${c.main}">${c.other ? `<i style="background:${c.other}" title="${t.other}"></i>` : ''}</span><b>${escapeHtml(c.name.replace(/^--(color-)?/, ''))}</b><span>${new Intl.ListFormat(lang, { type: 'unit' }).format(c.roles.slice(0, 2).map((r) => t.roles[r])).replace(/^./, (x) => x.toUpperCase())}</span><span class="soft">${t.uses(c.uses)}</span></div>`;
+  const colour = (c) => `<div><span class="swatch" style="background:${c.main}">${c.other ? `<i style="background:${c.other}"></i>` : ''}</span><b>${escapeHtml(c.name.replace(/^--(color-)?/, ''))}</b><code>${c.hex}${c.other ? ` / ${c.otherHex}` : ''}</code><span>${new Intl.ListFormat(lang, { type: 'unit' }).format(c.roles.slice(0, 2).map((r) => t.roles[r])).replace(/^./, (x) => x.toUpperCase())}</span><span class="soft">${t.uses(c.uses)}</span></div>`;
   const font = (f) => `<div class="font">${drawing?.fonts.has(f) ? `<img alt="${escapeHtml(name)}" src="data:image/png;base64,${drawing.fonts.get(f).toString('base64')}">` : `<div class="sample" style="font-family:${escapeHtml(f)}">${escapeHtml(name)}</div>`}<code class="soft">${escapeHtml(f)}</code></div>`;
   const parts = seen.components.slice(0, 40);
   const drawn = (c) => drawing?.parts.get(c.name) ?? [];

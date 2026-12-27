@@ -63,13 +63,50 @@ export function evidence(app, out) {
   return dir;
 }
 
+/** What the capture tools write, by its exact name: anything else in the folder belongs to somebody else. */
+const CAPTURE = /^(?:(?:shot|compare|views|dis-capture)-[\dTZ-]{15,}|frames-[\dTZ-]{15,}-(?:first|peak|last))\.(?:png|html|json)$/;
+export const KEPT_DAYS = 30;
+
+/**
+ * Removes the captures of an app that are older than a month, after saving a new one: nobody else empties that folder.
+ * `keep`: the captures the new one cites. Palettes, options, guides and trends are not captures: they stay.
+ */
+export function prune(app, keep = []) {
+  const dir = path.join(app, '.design-intelligence', 'evidence');
+  const spared = new Set();
+  for (const file of keep.filter(Boolean)) {
+    spared.add(path.resolve(file));
+    if (!/\.json$/i.test(file)) continue;
+    try {
+      for (const f of JSON.parse(fs.readFileSync(file, 'utf8')).files ?? []) spared.add(path.resolve(f));
+    } catch {
+      // Not a manifest: it cites nothing.
+    }
+  }
+  let [files, bytes] = [0, 0];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, e.name);
+    if (!e.isFile() || !CAPTURE.test(e.name) || spared.has(file)) continue;
+    try {
+      const { mtimeMs, size } = fs.statSync(file);
+      if (Date.now() - mtimeMs < KEPT_DAYS * 864e5) continue;
+      fs.unlinkSync(file);
+      files++;
+      bytes += size;
+    } catch {
+      // Open in another program, or already removed by another capture: the next one tries again.
+    }
+  }
+  if (files) console.log(`removed: ${files} capture file${files === 1 ? '' : 's'} older than ${KEPT_DAYS} days (${(bytes / 1e6).toFixed(1)} MB)`);
+}
+
 export const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
 /** "3 colours", with the plural and the digits of the language. */
 export const count = (lang, n, one, many) => `${new Intl.NumberFormat(lang, { useGrouping: 'always' }).format(n)} ${new Intl.PluralRules(lang).select(n) === 'one' ? one : many}`;
 
 /** A whole page in the plain look of every DIS page, which leaves the character to what it shows. */
-export const shell = ({ lang, title, style = '', body }) => `<!doctype html>
+export const shell = ({ lang, title, style = '', body, script = '' }) => `<!doctype html>
 <html lang="${lang}">
 <head>
 <meta charset="utf-8">
@@ -91,7 +128,10 @@ ${style}
 <body>
 <main>
 ${body}
-</main>
+</main>${script && `
+<script>
+${script}
+</script>`}
 </body>
 </html>
 `;

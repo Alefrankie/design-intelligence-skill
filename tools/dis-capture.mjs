@@ -19,6 +19,7 @@
 // Writes the images and a manifest (dis-capture-<stamp>.json) to --out (default: <app>/.design-intelligence/evidence,
 // or the temp folder outside an app) and prints a summary. Cite the manifest in "Runtime evidence:"; the DIS hook
 // checks that it exists, belongs to this session and supports the rules marked as satisfied.
+// In an app, each new capture removes the ones of DIS that are more than 30 days old; other files are never touched.
 // Triggers move focus to the window: use a test instance, never the user's working window, for --key and --click.
 // Windows: shot and frames (capture-win.ps1). macOS: shot only (capture-mac.js + screencapture; the app running the
 // agent needs the Screen Recording permission), because its capture is too slow to judge motion. Other platforms
@@ -30,6 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { findApp } from './dis-lint.mjs';
+import { prune } from './dis-page.mjs';
 
 const HERE = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const CHANGE = 0.0005; // fraction of sampled pixels; below this a frame counts as unchanged
@@ -184,7 +186,7 @@ function arg(name, fallback) {
 const evidenceDir = (app) => path.resolve(arg('out', app ? path.join(app, '.design-intelligence', 'evidence') : path.join(os.tmpdir(), 'dis-evidence')));
 
 /** Writes the manifest next to the images and prints what the agent cites. */
-function record(m, out, app) {
+function record(m, out, app, cited = []) {
   // Evidence is per machine and per session: keep it out of version control.
   if (app && !fs.existsSync(path.join(out, '.gitignore'))) fs.writeFileSync(path.join(out, '.gitignore'), '*\n');
   const stamp = (m.mode === 'compare' ? new Date().toISOString() : m.captured_at).replace(/[:.]/g, '-');
@@ -195,6 +197,7 @@ function record(m, out, app) {
   if (m.page) console.log(`page: ${m.page.replace(/\\/g, '/')}`);
   for (const f of m.files) console.log(`image: ${f.replace(/\\/g, '/')}`);
   for (const [k, v] of Object.entries(m.verdicts)) console.log(`${k}: ${v}`);
+  if (app && !arg('out')) prune(app, cited);
 }
 
 async function mainCompare() {
@@ -212,7 +215,7 @@ async function mainCompare() {
   const app = findApp(path.join(process.cwd(), 'any-file'));
   const out = evidenceDir(app);
   try {
-    record(compare({ before: files[0], after: files[1], out, expect: expect.map((e) => e.split(',').map(Number)), lang: arg('lang', Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2)) }), out, app);
+    record(compare({ before: files[0], after: files[1], out, expect: expect.map((e) => e.split(',').map(Number)), lang: arg('lang', Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2)) }), out, app, files);
   } catch (e) {
     console.log(JSON.stringify({ tool: 'dis-capture', error: e.message }));
     process.exit(1);

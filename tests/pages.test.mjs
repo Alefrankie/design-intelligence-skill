@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { withTokens } from '../tools/dis-palette.mjs';
 import { hexOf, parseColour } from '../tools/dis-tokens.mjs';
+import { encodePng } from '../tools/dis-compare.mjs';
 import { contrast, legibility } from '../tools/dis-views.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -32,7 +33,7 @@ const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
 // The pages of an app DIS does not know go to the temporary folder: this run has its own, removed at the end.
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dis-pages-'));
 temporary.push(TEMP);
-const run = (tool, ...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', `${tool}.mjs`), ...args], { encoding: 'utf8', env: { ...process.env, TEMP, TMP: TEMP, TMPDIR: TEMP } });
+const run = (tool, ...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools', `${tool}.mjs`), ...args], { encoding: 'utf8', env: { ...process.env, HOME: TEMP, USERPROFILE: TEMP, CLAUDE_CONFIG_DIR: '', CODEX_HOME: '', TEMP, TMP: TEMP, TMPDIR: TEMP } });
 const written = (r, what) => r.stdout.match(new RegExp(`^${what}: (.+)$`, 'm'))?.[1] ?? assert.fail(r.stdout + r.stderr);
 
 /** Makes the plan of an app, keeps the groups `choose` says and applies it. */
@@ -214,6 +215,24 @@ test('views: contrast is measured against what is really behind the text', () =>
   assert.deepEqual(see((x) => (x < 28 ? [20, 20, 20] : [250, 250, 250])), { unsure: true });
   const flat = picture(() => [20, 20, 20]);
   assert.equal(legibility(text(), flat, flat), null, 'a text that does not show is not judged');
+});
+
+test('a new capture removes the ones of DIS older than a month, and nothing else', () => {
+  const dir = app({ '.design-intelligence/direction.md': 'x' });
+  const at = (name) => path.join(dir, '.design-intelligence/evidence', name);
+  const old = ['shot-20261101-101010-001.png', 'frames-20261101-101010-001-peak.png', 'dis-capture-2026-11-01T10-10-10-001Z.json', 'compare-2026-11-01T10-10-10-001Z.html', 'views-2026-11-01T10-10-10-001Z.html'];
+  const others = ['shot-1.png', 'mobile-es.png', 'frames-20261101-101010-001-mine.png', 'palette-2026-11-01T10-10-10-001Z.json', 'options-2026-11-01T10-10-10-001Z.html', 'guide.html', '.gitignore', 'board/shot-20261101-101010-001.png'];
+  const cited = { 'dis-capture-2026-11-02T10-10-10-001Z.json': JSON.stringify({ files: [at('shot-20261102-101010-001.png')], tool: 'dis-capture', captured_at: '2026-11-02T10:10:10.001Z' }), 'shot-20261102-101010-001.png': encodePng({ width: 40, height: 40, data: Buffer.alloc(40 * 40 * 3, 200) }) };
+  const recent = 'shot-20261103-101010-001.png';
+  write(path.dirname(at('x')), { ...Object.fromEntries([...old, ...others, recent].map((n) => [n, 'x'])), ...cited });
+  const days = (n) => new Date(Date.now() - n * 864e5);
+  for (const n of [...old, ...others, ...Object.keys(cited)]) fs.utimesSync(at(n), days(31), days(31));
+  fs.utimesSync(at(recent), days(29), days(29));
+  const capture = (...more) => spawnSync(process.execPath, [path.join(ROOT, 'tools/dis-capture.mjs'), 'compare', at('dis-capture-2026-11-02T10-10-10-001Z.json'), at('shot-20261102-101010-001.png'), ...more], { encoding: 'utf8', cwd: dir });
+  assert.doesNotMatch(capture('--out', path.join(dir, 'elsewhere')).stdout, /removed/, 'a folder the user chose is theirs');
+  assert.match(capture().stdout, /^removed: 5 capture files older than 30 days/m);
+  assert.deepEqual(old.filter((n) => fs.existsSync(at(n))), []);
+  assert.deepEqual([...others, ...Object.keys(cited), recent].filter((n) => !fs.existsSync(at(n))), []);
 });
 
 test('every page command explains itself and stops at an unknown option', () => {

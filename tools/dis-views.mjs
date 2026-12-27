@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decodePng } from './dis-capture.mjs';
-import { Stop, command, count, escapeHtml, evidence, norm, options, shell, stamp } from './dis-page.mjs';
+import { Stop, command, count, escapeHtml, evidence, norm, options, prune, shell, stamp } from './dis-page.mjs';
 import { isLocal, loadPlaywright } from './dis-persona.mjs';
 
 const USAGE = `Usage: node dis-views.mjs --app <folder> --url <local address> [options]
@@ -459,6 +459,7 @@ async function main() {
   for (const [k, text] of Object.entries(v)) console.log(`${k}: ${text}`);
   const elsewhere = result.faults.filter((f) => f.kind !== 'contrast' && !f.in.some((x) => ['large', 'narrow', 'longer', 'locale'].includes(x)));
   for (const f of elsewhere) console.log(`${f.kind}: "${f.text}" ${f.at} (${f.in.join(', ')})`);
+  if (!o.out && fs.existsSync(path.join(o.app, '.design-intelligence'))) prune(o.app);
   return result.faults.length ? 1 : 0;
 }
 

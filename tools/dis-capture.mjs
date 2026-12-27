@@ -201,9 +201,12 @@ async function mainCompare() {
   const rest = process.argv.slice(3);
   const files = rest.filter((a, i) => !a.startsWith('--') && !rest[i - 1]?.startsWith('--'));
   const expect = rest.flatMap((a, i) => (a === '--expect' ? [rest[i + 1] ?? ''] : []));
-  if (files.length !== 2 || expect.some((e) => !/^\d+(,\d+){3}$/.test(e))) {
+  // A misspelled option would leave out what it says, such as the area that was meant to change.
+  const wrong = rest.find((a, i) => (a.startsWith('--') && !['--expect', '--lang', '--out', '--help'].includes(a)) || (rest[i - 1] === '--lang' && !['en', 'es'].includes(a)));
+  if (rest.includes('--help') || wrong || files.length !== 2 || expect.some((e) => !/^\d+(,\d+){3}$/.test(e))) {
+    if (wrong) console.log(`cannot use ${wrong}\n`);
     console.log('Usage: dis-capture.mjs compare <before> <after> [--expect x,y,w,h]... [--lang en|es] [--out dir]\nEach capture is a dis-capture manifest or a PNG.');
-    process.exit(2);
+    process.exit(rest.includes('--help') ? 0 : 2);
   }
   const { compare } = await import('./dis-compare.mjs');
   const app = findApp(path.join(process.cwd(), 'any-file'));

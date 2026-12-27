@@ -296,6 +296,7 @@ function source(ref) {
     if (!fs.existsSync(file)) throw new Error(`${ref} lists ${file}, which no longer exists`);
   }
   const png = fs.readFileSync(file);
+  if (png.toString('latin1', 1, 4) !== 'PNG') throw new Error(`${file} is not a PNG image, so it cannot be compared`);
   return { file, captured, window, png, image: decodePng(png) };
 }
 

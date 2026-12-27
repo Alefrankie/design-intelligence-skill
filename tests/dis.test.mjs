@@ -858,6 +858,17 @@ test('compare: frames what changed and tells the expected from the unexpected', 
   assert.throws(() => compare({ before, after: image('wide.png', [], 210), out: dir }), /different widths \(200 and 210 px\)/);
 });
 
+test('compare: a misspelled option, an unknown language or a file that is not a picture stops it', () => {
+  const dir = tempDir('compare');
+  const file = path.join(dir, 'page.png');
+  fs.writeFileSync(file, '<!doctype html>');
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'tools/dis-capture.mjs'), 'compare', file, file, '--out', dir, ...args], { encoding: 'utf8' });
+  assert.match(run('--expet', '0,0,9,9').stdout, /^cannot use --expet/);
+  assert.match(run('--lang', 'fr').stdout, /^cannot use fr/);
+  assert.match(run().stdout, /is not a PNG image/);
+  assert.equal(run('--help').status, 0);
+});
+
 test('compare: tells what changed from what only moved', async () => {
   const { changedZones } = await import('../tools/dis-compare.mjs');
   // A page of rows, each with a mark of its own, beside a column that stays put.

@@ -134,7 +134,7 @@ summary{cursor:pointer;margin-top:28px;padding:6px 0}.note{margin-top:36px}
 @media(forced-colors:active){.line{stroke:LinkText}.dot{fill:LinkText}}`;
 
 /** The page a person reads. */
-export function page(data, lang) {
+export function page(data, lang, read = reading(data)) {
   const t = TEXT[lang];
   const { points } = data;
   const [first, last] = [points[0], points.at(-1)];
@@ -142,7 +142,7 @@ export function page(data, lang) {
   const years = new Date(first.date).getFullYear() !== new Date(last.date).getFullYear();
   const day = (d) => new Intl.DateTimeFormat(lang, { day: 'numeric', month: lang === 'es' ? 'long' : 'short', ...(years && { year: 'numeric' }) }).format(d);
   const short = (d) => new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short' }).format(d);
-  const { verdict, jump, files } = reading(data);
+  const { verdict, jump, files } = read;
   const grown = Math.round((last.lines / first.lines - 1) * 100);
   const rate = (p) => new Intl.NumberFormat(lang, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format((p.total / p.lines) * 1000);
 
@@ -190,12 +190,13 @@ function main() {
   const data = history(o.app, weeks);
   if (!data.points.length) throw new Stop(`the history of ${norm(o.app)} has no UI files in this period`);
   const file = path.join(evidence(o.app, o.out), `trend-${stamp()}.html`);
-  fs.writeFileSync(file, page(data, o.lang));
+  const read = reading(data); // it asks git which files were renamed: once is enough
+  fs.writeFileSync(file, page(data, o.lang, read));
   const [first, last] = [data.points[0], data.points.at(-1)];
   const rate = (p) => ((p.total / p.lines) * 1000).toFixed(1);
   console.log(`page: ${norm(file)}`);
   if (data.points.length < 2) console.log(`${count('en', last.total, 'finding', 'findings')}; only one version in this period`);
-  else console.log(`${TEXT.en.head[reading(data).verdict]}: ${first.total} → ${last.total} findings, ${rate(first)} → ${rate(last)} per 1,000 lines, ${data.points.length} dates`);
+  else console.log(`${TEXT.en.head[read.verdict]}: ${first.total} → ${last.total} findings, ${rate(first)} → ${rate(last)} per 1,000 lines, ${data.points.length} dates`);
   return 0;
 }
 

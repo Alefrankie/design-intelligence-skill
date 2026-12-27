@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './dis-init.mjs';
+import { answering } from './dis-answer.mjs';
 import { Stop, command, escapeHtml, evidence, norm, options, shell, stamp } from './dis-page.mjs';
 import { cssTokens } from './dis-tokens.mjs';
 
@@ -86,17 +87,18 @@ h2{margin:0}section p{font-size:.95rem}
 export function page(app, spec, lang) {
   const t = TEXT[lang];
   const css = appStyles(app, spec);
+  const answer = answering({ kind: 'options', lang, about: spec.question });
   const letters = new Intl.ListFormat(lang, { type: t.or }).format(spec.options.map((o) => o.key));
   // A sketch only shows: it runs no code and leads nowhere.
   const still = (html) => html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son\w+=(?:"[^"]*"|'[^']*')/gi, '').replace(/<\/?template[^>]*>/gi, '');
   return shell({
-    lang, title: spec.question, style: STYLE,
+    lang, title: spec.question, style: STYLE + answer.style, script: answer.script,
     body: `<h1>${escapeHtml(spec.question)}</h1>
 <p>${t.intro(t.numbers[spec.options.length - 2])}</p>
 <p>${escapeHtml(t.recommend(spec.recommend, spec.why))}</p>
-<p class="answer">${t.answer(letters)}</p>
+<p class="answer" id="how">${t.answer(letters)}</p>
 <div class="options">
-${spec.options.map((o) => `<section><h2>${o.key}. ${escapeHtml(o.title)}</h2><p><span class="soft">${t.good}</span>${escapeHtml(o.good)}</p><p><span class="soft">${t.bad}</span>${escapeHtml(o.bad)}</p>
+${spec.options.map((o) => `<section data-key="${o.key}" data-title="${escapeHtml(o.title)}"><h2>${o.key}. ${escapeHtml(o.title)}</h2><p><span class="soft">${t.good}</span>${escapeHtml(o.good)}</p><p><span class="soft">${t.bad}</span>${escapeHtml(o.bad)}</p>
 <div class="sketch" role="img" aria-label="${o.key}. ${escapeHtml(o.title)}"><template shadowrootmode="open"><style>${css}</style><div inert>${still(o.html)}</div></template></div></section>`).join('\n')}
 </div>`,
   });

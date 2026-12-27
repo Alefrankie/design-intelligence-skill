@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './dis-init.mjs';
 import { NOT_COLOUR, classValues, declarations, plainCss, styleRanges, textOf, walkOnce } from './dis-lint.mjs';
+import { answering } from './dis-answer.mjs';
 import { Stop, command, count, escapeHtml, evidence, norm, options, shell, stamp } from './dis-page.mjs';
 import { cssTokens, parseColour, tokensByKind } from './dis-tokens.mjs';
 
@@ -19,7 +20,9 @@ const USAGE = `Usage: node dis-palette.mjs --app <folder>                  group
   --out <folder>   where to write (default: .design-intelligence/evidence)
 
 In the plan, move a colour to another group, or out of its group, when it means something else, or give a group
-"role": "text", "background" or "border" to replace it only there.
+"role": "text", "background" or "border" to replace it only there. The answer the user copies from the page:
+"1 as --ink (apart: 1b)" is keep, name and taking colour b out of group 1. When the one they leave apart gave the group
+its "value", use the most used of the ones that stay.
 
 Exit code: 0 done, 2 the command could not run.`;
 
@@ -207,24 +210,25 @@ const STYLE = `
 .swatch{display:grid;grid-template-columns:2fr 1fr;height:60px;border:1px solid var(--line);forced-color-adjust:none}
 .swatch i{grid-column:2}.all{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 0;padding:0;list-style:none}.all li{display:flex;align-items:center;gap:6px}.all i{width:24px;height:24px;border:1px solid var(--line);forced-color-adjust:none}h3 code{font-size:1.05rem}
 .num{font-variant-numeric:tabular-nums;color:var(--soft);text-align:right}.after{margin-top:20px}h1~p{margin-top:8px}
-@media(max-width:600px){.group{grid-template-columns:2ch 56px minmax(0,1fr)}.group>.num:last-child{grid-column:3;text-align:left}}`;
+@media(max-width:600px){.group{grid-template-columns:2ch 56px minmax(0,1fr)}.group>.num~.num{grid-column:3;text-align:left}}`;
 
 /** The page a person reads: the groups, numbered, with every colour each one joins. */
-export function page(list, uses, lang) {
+export function page(list, uses, lang, plan) {
   const t = TEXT[lang];
   const shown = list.filter((g) => g.uses > 2).slice(0, 12);
   if (!shown.length) shown.push(...list.slice(0, 12));
   const covered = shown.reduce((n, g) => n + g.uses, 0);
   const manual = uses.filter((u) => !u.swap).length;
   const rest = list.slice(shown.length);
-  const group = (g, i) => `<li class="group"><span class="num">${i + 1}</span><div class="swatch" style="background:${g.value}">${g.dark ? `<i style="background:${g.dark}"></i>` : ''}</div>
-<div><h3><code>${escapeHtml(g.name)}</code></h3><span class="soft">${g.value}${g.dark ? ` (${t.dark} ${g.dark})` : ''}, ${g.exists ? t.exists : t.fresh}. ${new Intl.ListFormat(lang, { type: 'unit' }).format(g.roles.map(([r, n]) => `${t.roles[r]} ${n}`))}</span>${g.colours.length > 1 ? `<ul class="all">${g.colours.map((c, k) => `<li><i style="background:${c.value}"></i>${letter(k)} <code>${c.value}</code> <span class="soft">×${c.uses}</span></li>`).join('')}</ul>` : ''}</div>
+  const answer = answering({ kind: 'palette', lang, about: plan });
+  const group = (g, i) => `<li class="group"${g.exists ? ' data-exists' : ''}><span class="num">${i + 1}</span><div class="swatch" style="background:${g.value}">${g.dark ? `<i style="background:${g.dark}"></i>` : ''}</div>
+<div><h3><code>${escapeHtml(g.name)}</code></h3><span class="soft">${g.value}${g.dark ? ` (${t.dark} ${g.dark})` : ''}, ${g.exists ? t.exists : t.fresh}. ${new Intl.ListFormat(lang, { type: 'unit' }).format(g.roles.map(([r, n]) => `${t.roles[r]} ${n}`))}</span>${g.colours.length > 1 ? `<ul class="all">${g.colours.map((c, k) => `<li data-letter="${letter(k)}"><i style="background:${c.value}"></i>${letter(k)} <code>${c.value}</code> <span class="soft">×${c.uses}</span></li>`).join('')}</ul>` : ''}</div>
 <div class="num">${t.colours(g.colours.length)}, ${t.uses(g.uses)}</div></li>`;
   return shell({
-    lang, title: t.title, style: STYLE,
+    lang, title: t.title, style: STYLE + answer.style, script: list.length ? answer.script : '',
     body: !list.length ? `<h1>${t.title}</h1>\n<p>${t.none}</p>` : `<h1>${t.title}</h1>
 <p>${t.intro(new Set(uses.map((u) => same(u.text))).size, uses.length, shown.length, covered)}</p>
-<p>${t.choose}</p>
+<p id="how">${t.choose}</p>
 <ol class="groups">${shown.map(group).join('\n')}</ol>
 ${rest.length ? `<p class="soft after">${t.rest(rest.length, uses.length - covered)}</p>` : ''}${manual ? `<p class="soft after">${t.manual(manual)}</p>` : ''}`,
   });
@@ -339,7 +343,7 @@ function main() {
   const dir = evidence(o.app, o.out);
   const id = stamp();
   const html = path.join(dir, `palette-${id}.html`);
-  fs.writeFileSync(html, page(list, uses, o.lang));
+  fs.writeFileSync(html, page(list, uses, o.lang, `palette-${id}.json`));
   console.log(`page: ${norm(html)}`);
   if (list.length) {
     const plan = path.join(dir, `palette-${id}.json`);

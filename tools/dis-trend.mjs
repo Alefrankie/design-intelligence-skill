@@ -127,7 +127,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font:12px sys
 .grid{stroke:var(--line)}.line{fill:none;stroke:var(--series);stroke-width:2;stroke-linejoin:round}.dot{fill:var(--series);stroke:var(--ground);stroke-width:2}
 .spot .hover{opacity:0}.spot:hover .hover{opacity:1}.spot rect{fill:transparent}.guide{stroke:var(--soft);stroke-dasharray:3 3}
 .narrow{display:none}
-table{width:100%;border-collapse:collapse}th,td{padding:9px 0 9px 16px;text-align:right;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}tr>:first-child{text-align:left;padding-left:0;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse}th,td{padding:9px 0 9px 16px;text-align:right;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}tr>:first-child{text-align:left;padding-left:0;hyphens:auto}
 thead th+th{white-space:nowrap}thead th{border:0;font-weight:400;color:var(--soft)}tbody th{font-weight:400}.sum>*{font-weight:600}
 summary{cursor:pointer;margin-top:28px;padding:6px 0}.note{margin-top:36px}
 @media(max-width:600px){.wide{display:none}.narrow{display:block}}

@@ -20,6 +20,8 @@ const server = http.createServer((req, res) => {
   if (req.url === '/code.js') return res.end(' '.repeat(300_000));
   if (req.url === '/leave') return res.writeHead(302, { location: 'http://outside.invalid/' }).end();
   res.setHeader('content-type', 'text/html');
+  if (req.url === '/px') return res.end(page('<p style="font-size:14px">This text never grows</p><b style="font-size:1rem">Hi</b>'));
+  if (req.url === '/panel') return res.end(page('<main style="height:100vh;overflow:auto"><div style="height:400vh;width:200vw">x</div><h2 style="margin:0;height:20px">Total</h2></main>'));
   res.end(page(`<p>Hi</p><a href="https://example.com/">Out</a> <a href="/two">Two</a>
     <button style="visibility:hidden">No</button><button style="position:absolute;left:-500px">No</button><script src="/code.js"></script>`));
 });
@@ -68,6 +70,22 @@ try {
   ]);
   assert.ok(visits[1] > 1500 && visits[1] > visits[0], `300 kB take ${visits[1]} ms on a slow connection, ${visits[0]} ms on a fast one`);
   console.log(`PASS  a person stays on this machine, keeps large text between pages and can have a slow connection (${visits[0]} ms, slow ${visits[1]} ms)`);
+
+  const reader = await persona('reader', { settle: 50, largeText: true });
+  await reader.go('/px');
+  await reader.page.evaluate(() => document.body.append('More text that grows, so the share changes'));
+  await reader.snap('px');
+  await reader.go('/panel');
+  await reader.page.evaluate(() => document.querySelector('main').scrollTo(0, 500));
+  const { screens, overflowsSideways, target } = await reader.measure('h2');
+  assert.deepEqual([screens > 4, overflowsSideways, target.screensDown], [true, true, 4], 'a page that scrolls inside a panel is measured whole');
+  await reader.page.context().browser().close();
+  const seen = await reader.done();
+  assert.match(seen[1], /large text: \d+% of the text on \/px stays the same size/);
+  assert.match(seen[0], /the browser closed before the visit ended/);
+  assert.equal(seen.length, 2, 'one line for each screen');
+  assert.deepEqual(await reader.done(), seen, 'asking twice is harmless');
+  console.log('PASS  text that ignores the large size is reported, inner panels are measured and a closed browser does not stop the run');
 
   // Someone unsatisfied: fails, is fixed, repeats the visit in fewer taps, and leaves.
   const own = path.join(dir, 'app');

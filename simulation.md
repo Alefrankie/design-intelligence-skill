@@ -49,7 +49,7 @@ Give each one a line: name, age, situation, **goal in their words**, device, and
 ## 3. Use the app as each of them
 
 - Write one script per person with [`tools/dis-persona.mjs`](tools/dis-persona.mjs). Start where that person starts: the sign-up page, a link, a notification. Do not jump to an address they could not know.
-- Give the ones who need it `largeText: true` (200% text on every page) or `slow: true` (poor mobile connection and slow processor), and look at what they see while they wait.
+- Give the ones who need it `largeText: true` (200% text on every page; `done` says how much text did not grow because it is sized in px) or `slow: true` (poor mobile connection and slow processor), and look at what they see while they wait.
 - Go through the visible controls. When something needs two attempts, note it: it is a finding.
 - Take a screenshot at every moment they would judge the app, and look at the screenshots. Do not report from the page's text alone.
 - **Measure what they feel:** how much of the first useful content shows without scrolling, how many screens down their own post is, how many results a search gives, taps to finish, notifications after a day, milliseconds until a page loads (`go` returns them).

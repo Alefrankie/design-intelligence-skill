@@ -84,7 +84,41 @@ export function simulation({ app, base, dir, browser: launch = {} }) {
 			const why = request.failure()?.errorText ?? '';
 			if (!request.isNavigationRequest() && !/ERR_ABORTED/.test(why)) problems.add(`failed: ${request.url()} ${why}`);
 		});
-		const enlarge = () => page.addStyleTag({ content: 'html{font-size:200%!important}' });
+		let enlarged = largeText;
+		const tooSmall = new Map(); // path → the largest share of its text that did not grow
+		const enlarge = () => {
+			enlarged = true;
+			return page.addStyleTag({ content: 'html{font-size:200%!important}' });
+		};
+		/** Text sized in px ignores the reader's setting: without saying so, a screen that never grew would look fine. */
+		const checkLargeText = async () => {
+			if (!enlarged) return;
+			const fixed = await page.evaluate(() => {
+				const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+				const letters = new Map();
+				while (walker.nextNode()) {
+					const parent = walker.currentNode.parentElement;
+					const length = walker.currentNode.data.trim().length;
+					const box = parent.getBoundingClientRect(); // text only for screen readers is 1 px or off to the side
+					if (length && box.width > 1 && box.height > 1 && box.right > 0 && parent.checkVisibility({ visibilityProperty: true, opacityProperty: true })) letters.set(parent, (letters.get(parent) ?? 0) + length);
+				}
+				const sizes = () => [...letters.keys()].map((e) => getComputedStyle(e).fontSize);
+				const large = sizes();
+				const normal = document.head.appendChild(document.createElement('style'));
+				normal.textContent = 'html{font-size:100%!important}*{transition:none!important}';
+				const small = sizes();
+				normal.remove();
+				let all = 0;
+				let same = 0;
+				[...letters.values()].forEach((n, i) => {
+					all += n;
+					if (large[i] === small[i]) same += n;
+				});
+				return { share: all ? Math.round((same / all) * 100) : 0, url: location.pathname };
+			}).catch(() => null); // the page may already be gone
+			// A few fixed letters, such as the initials of an avatar, do not stop anyone from reading.
+			if (fixed?.share >= 10) tooSmall.set(fixed.url, Math.max(fixed.share, tooSmall.get(fixed.url) ?? 0));
+		};
 		if (largeText) page.on('domcontentloaded', () => enlarge().catch(() => {})); // the page may already be gone
 		if (slow) {
 			const client = await context.newCDPSession(page);
@@ -95,6 +129,7 @@ export function simulation({ app, base, dir, browser: launch = {} }) {
 		page.on('pageerror', (error) => problems.add(`error: ${error.message}`));
 		page.on('response', (response) => response.status() >= 400 && problems.add(`${response.status()} ${response.url()}`));
 		let taken = 0;
+		let finished = false;
 		return {
 			page,
 			context,
@@ -105,12 +140,14 @@ export function simulation({ app, base, dir, browser: launch = {} }) {
 				await page.goto(url, { waitUntil: 'load' });
 				const loaded = Math.round(performance.now() - start);
 				await page.waitForTimeout(settle);
+				await checkLargeText();
 				return loaded;
 			},
 			/** Screenshot shots/<name>-NN-<label>.png; returns its name for `sheet`. */
 			async snap(label, { fullPage = false } = {}) {
 				const file = `${name}-${String(++taken).padStart(2, '0')}-${label}`;
 				await page.waitForTimeout(300);
+				await checkLargeText();
 				await page.screenshot({ path: path.join(shots, `${file}.png`), fullPage });
 				return file;
 			},
@@ -121,28 +158,43 @@ export function simulation({ app, base, dir, browser: launch = {} }) {
 			/**
 			 * What the person feels, in numbers: page length in screens, controls in view, sideways
 			 * overflow and, for the first match of `selector`, how far down it is and how much of it shows.
+			 * In an app whose page scrolls inside a panel, the panel that fills most of the window counts as the page.
 			 */
 			measure: (selector = null) =>
 				page.evaluate((wanted) => {
 					const inView = (box) => box.width > 1 && box.height > 1 && box.top < innerHeight && box.bottom > 0 && box.left < innerWidth && box.right > 0;
-					const target = wanted ? document.querySelector(wanted)?.getBoundingClientRect() : null;
+					const element = wanted ? document.querySelector(wanted) : null;
+					const target = element?.getBoundingClientRect();
+					const scrolls = (e) => e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY);
+					const root = document.documentElement;
+					const panel = [...document.body.querySelectorAll('*')].find((e) => e.clientWidth * e.clientHeight > (innerWidth * innerHeight) / 2 && scrolls(e));
+					let scrolled = scrollY;
+					for (let e = element?.parentElement; e && e !== document.body && e !== root; e = e.parentElement) if (scrolls(e)) scrolled += e.scrollTop;
 					return {
 						url: location.pathname + location.search,
-						screens: +(document.documentElement.scrollHeight / innerHeight).toFixed(1),
+						screens: +(Math.max(root.scrollHeight, panel ? panel.scrollHeight + innerHeight - panel.clientHeight : 0) / innerHeight).toFixed(1),
 						controlsInView: [...document.querySelectorAll('a,button,input,textarea,select,[role=button]')].filter((e) => inView(e.getBoundingClientRect()) && e.checkVisibility({ visibilityProperty: true, opacityProperty: true })).length,
-						overflowsSideways: document.documentElement.scrollWidth > innerWidth,
-						target: target && {
-							screensDown: +((target.top + scrollY) / innerHeight).toFixed(1),
+						overflowsSideways: root.scrollWidth > innerWidth || (panel ? panel.scrollWidth > panel.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(panel).overflowX) : false),
+						target: target ? {
+							screensDown: +((target.top + scrolled) / innerHeight).toFixed(1),
 							visiblePx: Math.max(0, Math.round(Math.min(target.bottom, innerHeight) - Math.max(target.top, 0))),
 							heightPx: Math.round(target.height)
-						}
+						} : null
 					};
 				}, selector),
-			/** Saves the session, closes the browser and returns the errors seen on the way. */
+			/** Saves the session, closes the browser and returns the errors seen on the way. Calling it again only returns them. */
 			async done() {
-				await context.storageState({ path: state });
-				await browser.close();
-				return [...problems];
+				if (!finished) {
+					finished = true;
+					try {
+						await context.storageState({ path: state });
+					} catch (error) {
+						if (browser.isConnected() && !/has been closed/.test(error.message)) throw error;
+						problems.add('the browser closed before the visit ended: the session was not saved');
+					}
+					await browser.close();
+				}
+				return [...problems, ...[...tooSmall].map(([url, share]) => `large text: ${share}% of the text on ${url} stays the same size (sized in px, not rem)`)];
 			}
 		};
 	}

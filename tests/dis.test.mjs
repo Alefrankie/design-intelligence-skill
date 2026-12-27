@@ -1,6 +1,6 @@
 // node --test tests/
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -242,6 +242,33 @@ test('hook: Codex apply_patch is tracked without PreToolUse context', () => {
   assert.equal(hook({ hook_event_name: 'PreToolUse', session_id: session, cwd: app, ...patch }, ['--agent', 'codex']), null);
   hook({ hook_event_name: 'PostToolUse', session_id: session, cwd: app, ...patch }, ['--agent', 'codex']);
   assert.equal(hook({ hook_event_name: 'Stop', session_id: session, cwd: app, last_assistant_message: 'done' }, ['--agent', 'codex']).decision, 'block');
+});
+
+test('hook: edits made at the same time are all remembered, with what each file had before', async () => {
+  const app = makeApp();
+  const session_id = newSession();
+  const files = Array.from({ length: 8 }, (_, i) => path.join(app, `src/Screen${i}.svelte`));
+  for (const f of files) fs.writeFileSync(f, '<p>{x}</p>\n<style>\n  p { color: #123456; }\n</style>\n');
+  for (const hook_event_name of ['PreToolUse', 'PostToolUse'])
+    await Promise.all(files.map((file_path) => new Promise((done) => {
+      const p = spawn(process.execPath, [HOOK]);
+      p.stdout.resume();
+      p.on('close', done);
+      p.stdin.end(JSON.stringify({ hook_event_name, session_id, cwd: app, tool_input: { file_path, new_string: 'x' } }));
+    })));
+  const state = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), `dis-touched-${session_id}.json`), 'utf8'));
+  assert.equal(state.files.length, 8);
+  assert.equal(Object.values(state.baseline).filter((b) => b.length === 1).length, 8);
+});
+
+test('hook: a lock left behind by a stopped hook does not stop the next one', () => {
+  const app = makeApp();
+  const session_id = newSession();
+  const lock = path.join(os.tmpdir(), `dis-touched-${session_id}.json.lock`);
+  fs.mkdirSync(lock);
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  assert.ok(hook({ hook_event_name: 'PreToolUse', session_id, cwd: app, tool_input: { file_path: path.join(app, 'src/About.svelte') } }));
+  assert.ok(!fs.existsSync(lock));
 });
 
 test('dis-lint: with a draft already written, it asks to finish it and not to write it again', () => {

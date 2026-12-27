@@ -14,8 +14,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkConfig, checkDirection, findApp, globalClasses, lintFile, loadConfig, walk } from './dis-lint.mjs';
-import { checkReply, findSiblings, identifiers } from './dis-reply.mjs';
 
 const WEB_UI = /\.(svelte|vue|tsx|jsx|html|astro|css|scss|sass|less)$/i;
 const NATIVE_UI = /\.(rs|swift|kt|dart|xaml)$/i; // UI only under an initialized app's configured UI source dir
@@ -53,11 +51,35 @@ function loadState() {
     return { files: [], baseline: {}, ids: [], blocks: 0, total: 0 };
   }
 }
-const saveState = (s) => {
+/**
+ * Changes the session's state and returns it. Subagents edit at the same time and share the session: each hook waits its
+ * turn, reads what the others wrote and only then writes. A lock left behind by a hook that was stopped is ignored.
+ */
+function update(change) {
+  const lock = `${stateFile}.lock`;
+  const until = Date.now() + 2000;
+  let held = false;
+  while (!held && Date.now() < until) {
+    try {
+      fs.mkdirSync(lock);
+      held = true;
+    } catch {
+      const age = Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+      if (age > 1500) fs.rmSync(lock, { recursive: true, force: true });
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 10);
+    }
+  }
   try {
-    fs.writeFileSync(stateFile, JSON.stringify(s));
-  } catch {}
-};
+    const state = loadState();
+    const next = change(state) ?? state;
+    fs.writeFileSync(stateFile, JSON.stringify(next));
+    return next;
+  } catch {
+    return loadState();
+  } finally {
+    if (held) fs.rmSync(lock, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
 
 /** Files a tool call writes: Claude's file_path/path, or the headers of a Codex apply_patch. */
 function editedFiles(toolInput = {}) {
@@ -77,6 +99,11 @@ function writtenText(toolInput = {}) {
   for (const s of strings(toolInput)) if (/^\*\*\* (?:Begin Patch|Update File|Add File)/m.test(s)) parts.push(s.split('\n').filter((l) => /^[+-](?![+-])/.test(l)).join('\n'));
   return parts.filter((p) => typeof p === 'string').join('\n');
 }
+
+// Most edits and most turns are not about the UI: leave before loading the checks.
+if (/^(Pre|Post)ToolUse$/.test(event) ? !editedFiles(input.tool_input).some((f) => WEB_UI.test(f) || NATIVE_UI.test(f)) : !fs.existsSync(stateFile)) process.exit(0);
+const { checkConfig, checkDirection, findApp, globalClasses, lintFile, loadConfig, walk } = await import('./dis-lint.mjs');
+const { checkReply, findSiblings, identifiers } = await import('./dis-reply.mjs');
 
 /**
  * What the edited code belongs to, so the places that use it can be found: the file's own name (a component file,
@@ -123,18 +150,19 @@ const ruleOf = (f) => f.msg.match(/\(rules: ([^)]+)\)/)?.[1];
 if (event === 'PreToolUse' || event === 'PostToolUse') {
   const files = editedFiles(input.tool_input).map((f) => [f, uiContext(f)]).filter(([, ctx]) => ctx);
   if (!files.length) process.exit(0);
-  const state = loadState();
   const apps = [...new Set(files.map(([, ctx]) => ctx.app))];
 
   if (event === 'PreToolUse') {
-    for (const [f, ctx] of files) if (!(norm(f) in state.baseline)) state.baseline[norm(f)] = lint(f, ctx.app).map((x) => x.key);
-    if (codex) {
-      saveState(state);
-      process.exit(0); // Codex gets no PreToolUse context: it is briefed in PostToolUse instead
-    }
-    const brief = !state.briefed;
-    state.briefed = true;
-    saveState(state);
+    const known = loadState().baseline;
+    const found = files.filter(([f]) => !(norm(f) in known)).map(([f, ctx]) => [norm(f), lint(f, ctx.app).map((x) => x.key)]);
+    let brief = false;
+    update((state) => {
+      state.baseline = { ...Object.fromEntries(found), ...state.baseline };
+      if (codex) return; // Codex gets no PreToolUse context: it is briefed in PostToolUse instead
+      brief = !state.briefed;
+      state.briefed = true;
+    });
+    if (codex) process.exit(0);
     // People whose problem is still open go first: said once per session, with the procedure.
     const { waiting } = brief ? await import('./dis-people.mjs') : { waiting: () => [] };
     const people = apps.filter(Boolean).flatMap((app) => waiting(app).map((name) => `${name} (${norm(app)})`));
@@ -152,13 +180,16 @@ if (event === 'PreToolUse' || event === 'PostToolUse') {
   }
 
   // PostToolUse: remember the files and identifiers for the end of the turn, then report what the edit introduced.
-  for (const [f] of files) if (!state.files.includes(norm(f))) state.files.push(norm(f));
-  state.ids = [...new Set([...state.ids, ...files.flatMap(([f]) => owners(f, writtenText(input.tool_input))), ...identifiers(writtenText(input.tool_input))])].slice(0, 400);
-  state.blocks = 0; // new edits deserve a fresh check
-  state.since ??= Date.now();
-  const brief = codex && !state.briefed;
-  state.briefed = true;
-  saveState(state);
+  const ids = [...files.flatMap(([f]) => owners(f, writtenText(input.tool_input))), ...identifiers(writtenText(input.tool_input))];
+  let brief = false;
+  const state = update((s) => {
+    s.files = [...new Set([...s.files, ...files.map(([f]) => norm(f))])];
+    s.ids = [...new Set([...s.ids, ...ids])].slice(0, 400);
+    s.blocks = 0; // new edits deserve a fresh check
+    s.since ??= Date.now();
+    brief = codex && !s.briefed;
+    s.briefed = true;
+  });
   const added = [];
   let older = 0;
   for (const [f, ctx] of files) {
@@ -196,8 +227,7 @@ function lastAssistantText() {
 }
 
 if (event === 'Stop' || event === 'SubagentStop') {
-  if (!fs.existsSync(stateFile)) process.exit(0);
-  const state = loadState();
+  const state = update(() => {}); // in its turn: another hook may be writing it
   if (!state.files.length) process.exit(0);
   const files = state.files.filter((f) => fs.existsSync(f));
   const apps = [...new Set(files.map((f) => findApp(f)).filter(Boolean))];
@@ -213,20 +243,21 @@ if (event === 'Stop' || event === 'SubagentStop') {
   const bases = [...new Set([cwd, ...apps, ...files.map((f) => path.dirname(f))])];
   const problems = checkReply(lastAssistantText(), { bases, required, lintOpen, visit: true, since: state.since });
   if (!problems.length) {
-    saveState({ briefed: state.briefed }); // the procedure stays loaded: later turns are not briefed again
+    update(() => ({ briefed: state.briefed })); // the procedure stays loaded: later turns are not briefed again
     process.exit(0);
   }
 
   // Siblings are advice for the next attempt, never a reason to block: they are searched only when there is one.
   const list = problems.map((p) => `- ${p}`).join('\n');
   if (state.blocks >= MAX_BLOCKS || state.total >= MAX_TOTAL) {
-    saveState({ files: [], baseline: {}, ids: [], blocks: 0, total: state.total, briefed: state.briefed }); // keep the session count
+    update(() => ({ files: [], baseline: {}, ids: [], blocks: 0, total: state.total, briefed: state.briefed })); // keep the session count
     out({ systemMessage: `DIS: the reply still fails its checklist after ${MAX_BLOCKS} attempts. Treat its claims as unverified:\n${list}` });
   }
   const siblings = apps.flatMap((app) => findSiblings(walk(path.join(app, loadConfig(app).src)), files, state.ids));
-  state.blocks++;
-  state.total++;
-  saveState(state);
+  update((s) => {
+    s.blocks = ++state.blocks;
+    s.total = ++state.total;
+  });
   const capture = `node "${norm(SKILL)}/tools/dis-capture.mjs"`;
   const captureCmd = {
     win32: `Rules tagged (runtime) or (motion) in rules.md need \`${capture} frames --pid <pid of the app you launched> [--key "{TAB}" | --click x,y]\` (or \`shot\`) run after the edit, with its manifest cited; without it they are unverified. `,

@@ -31,6 +31,13 @@ try {
   const faded = await page.evaluate(() => window.disOverlayCheck());
   assert.deepEqual(faded.map((r) => [r.trigger, r.ok]), [['one', true], ['two', true]], JSON.stringify(faded));
   assert.equal(await page.evaluate(() => document.querySelectorAll(':popover-open').length), 0, 'every popup is closed');
+  // Buttons without a popup are not reported as broken, and every kind of popup is found, announced or native.
+  await page.setContent(`<button aria-haspopup="false">plain</button><button aria-haspopup="menu" aria-disabled="true">off</button><div role="grid" style="width:50px;height:20px">table</div>
+    ${['alertdialog', 'grid', 'tree'].map((role) => `<button aria-haspopup="${role === 'alertdialog' ? 'dialog' : role}" onclick="${role}Box.hidden=!${role}Box.hidden">${role}</button><div id="${role}Box" role="${role}" hidden style="position:fixed;left:20px;top:120px;width:100px;height:80px">x</div>`).join('')}
+    <button popovertarget="native">native</button><div id="native" popover style="margin:0;inset:100px auto auto 550px;width:200px;height:80px">x<button popovertarget="native" popovertargetaction="hide">close</button></div>`);
+  await page.addScriptTag({ path: path.join(import.meta.dirname, '..', 'tools', 'dis-overlay-check.js') });
+  const kinds = await page.evaluate(() => window.disOverlayCheck({ settle: 40 }));
+  assert.deepEqual(kinds.map((r) => [r.trigger, r.ok]), [['alertdialog', true], ['grid', true], ['tree', true], ['native', false]], JSON.stringify(kinds));
   console.log('PASS  popups open one at a time, the cut ones are reported and triggers out of view are left for later');
 } finally {
   await browser.close();

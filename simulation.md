@@ -10,7 +10,7 @@ The [Three walkthroughs](rules.md#design-judgment) rule is thinking; this is doi
 
 1. Choose the person the change matters most to, of the right account type: name, situation, goal in their words, device, what makes them give up. Vary them from one change to the next.
 2. Open the running test instance as in section 1. Start where they would start, not on the changed screen, and use only the visible controls.
-3. Try to reach the goal. Then do what real people do: tap twice, change their mind, go back, reload, return to the tab, and check that what they did is still there.
+3. Try to reach the goal. Then do what real people do: tap twice, change their mind, go back, reload, return to the tab, and check that what they did is still there. Also stop and touch nothing for a while: a notice that was only about the last action must leave on its own.
 4. Look at each screenshot and ask what they would think at that moment. Fix what stops or annoys them, and let the same person visit again, from zero, until they are satisfied. Then someone new, with another goal, takes their place. Stop when a newcomer is satisfied at the first try, or after three newcomers.
 5. Report it in one or two sentences as `**User visit:**`: who, what they wanted, what happened. If the app could not be run, say why; never describe a visit that did not happen.
 
